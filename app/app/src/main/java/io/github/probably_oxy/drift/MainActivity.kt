@@ -1,10 +1,8 @@
 package io.github.probably_oxy.drift
 
 import android.Manifest
-import android.content.ComponentName
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,7 +28,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -44,43 +41,25 @@ import io.github.probably_oxy.drift.ui.theme.minutesUntilNextSwitch
 import io.github.probably_oxy.drift.ui.theme.resolveTheme
 import kotlinx.coroutines.delay
 import java.util.Calendar
-import androidx.compose.runtime.snapshotFlow
-import io.github.probably_oxy.drift.data.LayerMemoryStore
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.Player
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionCommand
-import androidx.media3.session.SessionToken
-import com.google.common.util.concurrent.MoreExecutors
 import io.github.probably_oxy.drift.audio.AudioFiles
-import io.github.probably_oxy.drift.audio.PlaybackService
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalUriHandler
 import io.github.probably_oxy.drift.data.Catalogue
 import io.github.probably_oxy.drift.data.CustomSound
-import io.github.probably_oxy.drift.data.OutputMode
 import io.github.probably_oxy.drift.data.SoundLibrary
 import io.github.probably_oxy.drift.ui.SuggestSound
-import io.github.probably_oxy.drift.data.Preset
-import io.github.probably_oxy.drift.data.PresetLayer
 import io.github.probably_oxy.drift.data.PresetLibrary
-import io.github.probably_oxy.drift.data.PresetStore
 import io.github.probably_oxy.drift.data.SettingsStore
 import io.github.probably_oxy.drift.data.Sound
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
@@ -102,6 +81,7 @@ import io.github.probably_oxy.drift.ui.mixer.PresetsSection
 import io.github.probably_oxy.drift.ui.mixer.SectionLabel
 import io.github.probably_oxy.drift.ui.mixer.SleepPanel
 import io.github.probably_oxy.drift.ui.mixer.StatusPanel
+import io.github.probably_oxy.drift.ui.mixer.rememberMixerController
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -264,7 +244,6 @@ fun RequestNotificationPermission() {
  * signalled on multiple channels at once (border, amber title, VU, spinner) so it
  * never depends on colour alone.
  */
-@OptIn(FlowPreview::class) // Flow.debounce, for the layer-memory save
 @Composable
 fun MixerScreen(
     modifier: Modifier = Modifier,
@@ -275,29 +254,13 @@ fun MixerScreen(
 ) {
     val context = LocalContext.current
     val sounds = remember { Catalogue.sounds }
-    val presetStore = remember { PresetStore(context) }
+    // The mix's state and every command to the playback service.
+    val mixer = rememberMixerController()
 
-    var controller by remember { mutableStateOf<MediaController?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var muted by remember { mutableStateOf(false) }
-    var timerRemainingMs by remember { mutableStateOf(PlaybackService.TIMER_INACTIVE) }
-    var outputMode by remember { mutableStateOf(OutputMode.SPEAKER) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     // Which layer card (if any) is showing its terminal readout — at most one.
     var flippedLayerId by remember { mutableStateOf<String?>(null) }
-    val activeIds = remember { mutableStateListOf<String>() }
-    // Sounds switched on by dragging their meter, awaiting the service's echo —
-    // further drag events must adjust volume, not send a second toggle (which
-    // would switch the sound straight back off).
-    val pendingOn = remember { mutableStateListOf<String>() }
-    // Per-sound volume/variant memory: covers every sound the user has touched,
-    // not just the active ones, and is saved to disk (layerMemory) so a sound
-    // comes back the way it was left — after a toggle, Stop All or a restart.
-    val layerMemory = remember { LayerMemoryStore(context) }
-    val volumes = remember { mutableStateMapOf<String, Float>() }
-    val variantIds = remember { mutableStateMapOf<String, String?>() }
-    val userPresets = remember { mutableStateListOf<Preset>() }
 
     // User imports (MY SOUNDS). Picked files wait in pendingImport while the
     // name/auto-split dialog is open; the copy itself runs in SoundLibrary.
@@ -311,235 +274,6 @@ fun MixerScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris -> if (uris.isNotEmpty()) pendingImport = uris }
-
-    LaunchedEffect(Unit) { userPresets.addAll(presetStore.load()) }
-
-    // Load the memory once, then save it whenever it settles (debounced, so a
-    // slider drag writes once at the end rather than on every frame). Live-mix
-    // values from the service (applyActiveLayers) win over the loaded ones.
-    LaunchedEffect(Unit) {
-        layerMemory.load().forEach { layer ->
-            if (layer.soundId !in volumes) volumes[layer.soundId] = layer.volume
-            if (layer.soundId !in variantIds) variantIds[layer.soundId] = layer.variantId
-        }
-        snapshotFlow { volumes.toMap() to variantIds.toMap() }
-            .debounce(500)
-            .collect { (vols, variants) ->
-                layerMemory.save(vols.map { (id, v) -> PresetLayer(id, variants[id], v) })
-            }
-    }
-
-    // Re-derive activeIds (and the active layers' volume/variant) from the
-    // service's own record of the live mix rather than trusting local Compose
-    // state to have survived — it doesn't survive an Activity recreate (e.g.
-    // rotation), while the mix itself keeps playing in the always-alive
-    // PlaybackService. Called on every extras publish (every layer change, and
-    // every second while the sleep timer runs), so local optimistic mutation in
-    // toggle()/setVolume()/setVariant() below is immediately confirmed rather
-    // than fought. Inactive sounds' remembered values are deliberately left
-    // alone — clearing them here is what used to reset volumes to 100%.
-    fun applyActiveLayers(extras: Bundle) {
-        val json = extras.getString(PlaybackService.EXTRA_ACTIVE_LAYERS) ?: return
-        val layers = runCatching {
-            PresetStore.DriftJson.decodeFromString<List<PresetLayer>>(json)
-        }.getOrNull() ?: return
-        activeIds.clear()
-        layers.forEach { layer ->
-            pendingOn.remove(layer.soundId)
-            activeIds.add(layer.soundId)
-            volumes[layer.soundId] = layer.volume
-            variantIds[layer.soundId] = layer.variantId
-        }
-    }
-
-    DisposableEffect(Unit) {
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token)
-            // The service broadcasts the sleep-timer countdown via session extras.
-            .setListener(object : MediaController.Listener {
-                override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
-                    timerRemainingMs = extras.getLong(
-                        PlaybackService.EXTRA_TIMER_REMAINING_MS,
-                        PlaybackService.TIMER_INACTIVE,
-                    )
-                    outputMode = OutputMode.fromName(extras.getString(PlaybackService.EXTRA_OUTPUT_MODE))
-                    muted = extras.getBoolean(PlaybackService.EXTRA_MUTED, false)
-                    applyActiveLayers(extras)
-                }
-            })
-            .buildAsync()
-        var listener: Player.Listener? = null
-        future.addListener(
-            {
-                val c =
-                    try {
-                        future.get()
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        Log.e("Drift", "MediaController connection interrupted", e)
-                        return@addListener
-                    } catch (e: java.util.concurrent.ExecutionException) {
-                        Log.e("Drift", "MediaController connection failed", e.cause ?: e)
-                        return@addListener
-                    }
-                controller = c
-                isPlaying = c.isPlaying
-                timerRemainingMs = c.sessionExtras.getLong(
-                    PlaybackService.EXTRA_TIMER_REMAINING_MS,
-                    PlaybackService.TIMER_INACTIVE,
-                )
-                outputMode = OutputMode.fromName(
-                    c.sessionExtras.getString(PlaybackService.EXTRA_OUTPUT_MODE),
-                )
-                muted = c.sessionExtras.getBoolean(PlaybackService.EXTRA_MUTED, false)
-                applyActiveLayers(c.sessionExtras)
-                listener = object : Player.Listener {
-                    override fun onIsPlayingChanged(playing: Boolean) {
-                        isPlaying = playing
-                    }
-                }.also(c::addListener)
-            },
-            MoreExecutors.directExecutor(),
-        )
-        onDispose {
-            listener?.let { controller?.removeListener(it) }
-            MediaController.releaseFuture(future)
-            controller = null
-        }
-    }
-
-    fun toggle(sound: Sound) {
-        val c = controller ?: return
-        // Reuse the last volume/variant the user set for this sound, defaulting
-        // only the first time it's ever activated.
-        val volume = volumes.getOrPut(sound.id) { LayerMemoryStore.DEFAULT_VOLUME }
-        val variantId = if (sound.id in variantIds) variantIds[sound.id] else sound.defaultVariantId
-        c.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_TOGGLE_LAYER, Bundle.EMPTY),
-            Bundle().apply {
-                putString(PlaybackService.KEY_SOUND_ID, sound.id)
-                putFloat(PlaybackService.KEY_VOLUME, volume)
-                putString(PlaybackService.KEY_VARIANT_ID, variantId)
-            },
-        )
-        // activeIds is no longer mutated here: the session's extras echo
-        // (applyActiveLayers, above) is the single writer for on/off state now.
-        // sendCustomCommand can dispatch onCustomCommand/publishExtras/
-        // onExtrasChanged synchronously (same-process session) before this call
-        // returns, so a manual toggle here could read already-updated state and
-        // flip it right back — exactly the bug this replaces.
-    }
-
-    fun setVolume(sound: Sound, volume: Float) {
-        volumes[sound.id] = volume
-        controller?.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_SET_VOLUME, Bundle.EMPTY),
-            Bundle().apply {
-                putString(PlaybackService.KEY_SOUND_ID, sound.id)
-                putFloat(PlaybackService.KEY_VOLUME, volume)
-            },
-        )
-    }
-
-    /** Meter drag/tap. On an inactive card it also switches the sound on at
-     *  the dragged volume, so the slider alone is enough to start a sound. */
-    fun adjustVolume(sound: Sound, volume: Float) {
-        if (sound.id in activeIds || sound.id in pendingOn) {
-            setVolume(sound, volume)
-        } else {
-            volumes[sound.id] = volume
-            pendingOn.add(sound.id)
-            toggle(sound)
-        }
-    }
-
-    fun setVariant(sound: Sound, variantId: String?) {
-        variantIds[sound.id] = variantId
-        controller?.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_SET_VARIANT, Bundle.EMPTY),
-            Bundle().apply {
-                putString(PlaybackService.KEY_SOUND_ID, sound.id)
-                putString(PlaybackService.KEY_VARIANT_ID, variantId)
-            },
-        )
-    }
-
-    fun setTimer(minutes: Int) {
-        controller?.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_SET_TIMER, Bundle.EMPTY),
-            Bundle().apply { putLong(PlaybackService.KEY_TIMER_MS, minutes * 60_000L) },
-        )
-    }
-
-    fun cancelTimer() {
-        controller?.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_CANCEL_TIMER, Bundle.EMPTY),
-            Bundle.EMPTY,
-        )
-    }
-
-    fun setOutput(mode: OutputMode) {
-        outputMode = mode // optimistic; the service echoes it back via extras
-        controller?.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_SET_OUTPUT_MODE, Bundle.EMPTY),
-            Bundle().apply { putString(PlaybackService.KEY_OUTPUT_MODE, mode.name) },
-        )
-    }
-
-    // Mute: silence the mix (effective volume 0) while every layer keeps running
-    // and stays highlighted — a volume mute, not a pause. Stop All: tear the whole
-    // mix down to nothing.
-    fun toggleMute() {
-        val c = controller ?: return
-        val next = !muted
-        muted = next // optimistic; the service echoes it back via extras
-        c.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_SET_MUTE, Bundle.EMPTY),
-            Bundle().apply { putBoolean(PlaybackService.KEY_MUTED, next) },
-        )
-    }
-
-    fun stopAll() {
-        controller?.stop()
-        muted = false
-        activeIds.clear() // volumes/variants stay remembered
-        pendingOn.clear()
-    }
-
-    fun applyPreset(preset: Preset) {
-        controller?.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_APPLY_PRESET, Bundle.EMPTY),
-            Bundle().apply {
-                putString(PlaybackService.KEY_PRESET_JSON, PresetStore.DriftJson.encodeToString(preset))
-            },
-        )
-        // Mirror the new mix locally; only playable layers actually sound. The
-        // preset's values also become those sounds' remembered values.
-        activeIds.clear()
-        preset.layers.forEach { layer ->
-            val sound = SoundLibrary.byId(layer.soundId) ?: return@forEach
-            if (AudioFiles.isPlayable(sound)) {
-                activeIds.add(layer.soundId)
-                volumes[layer.soundId] = layer.volume
-                variantIds[layer.soundId] = layer.variantId
-            }
-        }
-    }
-
-    fun saveCurrentMix(name: String) {
-        val layers = activeIds.map {
-            PresetLayer(it, variantId = variantIds[it], volume = volumes[it] ?: 1f)
-        }
-        if (layers.isEmpty()) return
-        val label = name.trim().ifBlank { "Mix ${userPresets.size + 1}" }
-        userPresets.add(Preset(name = label, layers = layers))
-        presetStore.save(userPresets.toList())
-    }
-
-    fun deletePreset(preset: Preset) {
-        userPresets.remove(preset)
-        presetStore.save(userPresets.toList())
-    }
 
     // ── MY SOUNDS ────────────────────────────────────────────────────────────
 
@@ -561,25 +295,8 @@ fun MixerScreen(
         }
     }
 
-    /** Persist the new trim, then push it to the live layer (if playing). */
-    fun setTrim(id: String, trimDb: Float) {
-        SoundLibrary.setTrim(id, trimDb)
-        // Full gain = catalogue correction × user trim (see SoundLibrary.byId).
-        val gain = SoundLibrary.byId(id)?.gainTrim ?: return
-        controller?.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_SET_TRIM, Bundle.EMPTY),
-            Bundle().apply {
-                putString(PlaybackService.KEY_SOUND_ID, id)
-                putFloat(PlaybackService.KEY_GAIN, gain)
-            },
-        )
-    }
-
     fun deleteCustom(sound: CustomSound) {
-        if (sound.id in activeIds) toggle(sound.toSound()) // fades it out of the mix
-        SoundLibrary.delete(sound.id)
-        volumes.remove(sound.id)
-        variantIds.remove(sound.id)
+        mixer.deleteCustom(sound)
         if (flippedLayerId == sound.id) flippedLayerId = null
     }
 
@@ -588,34 +305,30 @@ fun MixerScreen(
             .onFailure { Toast.makeText(context, "No browser available to open GitHub", Toast.LENGTH_LONG).show() }
     }
 
-    // active = layer on AND the transport is running. Mute no longer pauses, so
-    // muted layers stay "playing" here (highlighted, spinner running) — just silent.
-    val playingNow = isPlaying && activeIds.isNotEmpty()
-
     /** One mixer card. Every playable sound gets a trim row on its readout;
      *  [custom] non-null = a user import (also adds SUGGEST). */
     @Composable
     fun SoundCard(sound: Sound, channel: Int, entranceDelay: Int, custom: CustomSound? = null) {
         val playable = AudioFiles.isPlayable(sound)
-        val on = sound.id in activeIds
+        val on = sound.id in mixer.activeIds
         LayerCard(
             sound = sound,
             channel = channel,
             on = on,
-            volume = volumes[sound.id] ?: LayerMemoryStore.DEFAULT_VOLUME,
-            active = on && playingNow,
+            volume = mixer.volumeOf(sound),
+            active = on && mixer.playingNow,
             showInfo = flippedLayerId == sound.id,
-            variantId = if (sound.id in variantIds) variantIds[sound.id] else sound.defaultVariantId,
-            onToggle = { if (playable) toggle(sound) },
-            onVolume = { if (playable) adjustVolume(sound, it) },
-            onVariant = { if (playable) setVariant(sound, it) },
+            variantId = mixer.variantOf(sound),
+            onToggle = { if (playable) mixer.toggle(sound) },
+            onVolume = { if (playable) mixer.adjustVolume(sound, it) },
+            onVariant = { if (playable) mixer.setVariant(sound, it) },
             onInfo = { flippedLayerId = if (flippedLayerId == sound.id) null else sound.id },
             // Entrance stagger; SYN sounds (no audio yet) shown dimmed and inert.
             modifier = Modifier
                 .entrance(entranceDelay)
                 .alpha(if (playable) 1f else 0.5f),
             trimDb = if (playable) custom?.trimDb ?: builtInTrims[sound.id] ?: 0f else null,
-            onTrim = { db -> setTrim(sound.id, db) },
+            onTrim = { db -> mixer.setTrim(sound.id, db) },
             onSuggest = custom?.let { c -> { suggest(c.name) } },
         )
     }
@@ -625,12 +338,12 @@ fun MixerScreen(
         Header(onMenu = { menuOpen = true })
         Spacer(Modifier.height(8.dp))
         StatusPanel(
-            layerCount = activeIds.size,
-            playing = playingNow,
-            muted = muted,
-            enabled = controller != null && activeIds.isNotEmpty(),
-            onMute = { toggleMute() },
-            onStop = { stopAll() },
+            layerCount = mixer.activeIds.size,
+            playing = mixer.playingNow,
+            muted = mixer.muted,
+            enabled = mixer.connected && mixer.activeIds.isNotEmpty(),
+            onMute = { mixer.toggleMute() },
+            onStop = { mixer.stopAll() },
             modifier = Modifier.entrance(0),
         )
         Spacer(Modifier.height(18.dp))
@@ -644,17 +357,17 @@ fun MixerScreen(
         ) {
             item {
                 SleepPanel(
-                    remainingMs = timerRemainingMs,
-                    enabled = controller != null && (activeIds.isNotEmpty() || timerRemainingMs > 0),
-                    onPick = { setTimer(it) },
-                    onCancel = { cancelTimer() },
+                    remainingMs = mixer.timerRemainingMs,
+                    enabled = mixer.connected && (mixer.activeIds.isNotEmpty() || mixer.timerRemainingMs > 0),
+                    onPick = { mixer.setTimer(it) },
+                    onCancel = { mixer.cancelTimer() },
                     modifier = Modifier.entrance(45),
                 )
             }
             item {
                 OutputPanel(
-                    selected = outputMode,
-                    onSelect = { setOutput(it) },
+                    selected = mixer.outputMode,
+                    onSelect = { mixer.setOutput(it) },
                     modifier = Modifier.entrance(90),
                 )
             }
@@ -684,12 +397,12 @@ fun MixerScreen(
             item {
                 PresetsSection(
                     builtIn = PresetLibrary.builtIn,
-                    userPresets = userPresets,
-                    enabled = controller != null,
-                    canSave = controller != null && activeIds.isNotEmpty(),
-                    onApply = { applyPreset(it) },
+                    userPresets = mixer.userPresets,
+                    enabled = mixer.connected,
+                    canSave = mixer.connected && mixer.activeIds.isNotEmpty(),
+                    onApply = { mixer.applyPreset(it) },
                     onSaveClick = { showSaveDialog = true },
-                    onDelete = { deletePreset(it) },
+                    onDelete = { mixer.deletePreset(it) },
                     modifier = Modifier.entrance(185),
                 )
             }
@@ -712,7 +425,7 @@ fun MixerScreen(
           onClose = { menuOpen = false },
           customSounds = customSounds,
           onImport = { startImport() },
-          onTrim = { sound, db -> setTrim(sound.id, db) },
+          onTrim = { sound, db -> mixer.setTrim(sound.id, db) },
           onRename = { renaming = it },
           onDelete = { deleting = it },
           onSuggest = { suggest() },
@@ -725,7 +438,7 @@ fun MixerScreen(
             placeholder = "Preset name",
             confirmLabel = "SAVE",
             onConfirm = { name ->
-                saveCurrentMix(name)
+                mixer.saveCurrentMix(name)
                 showSaveDialog = false
             },
             onDismiss = { showSaveDialog = false },
