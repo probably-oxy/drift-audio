@@ -76,8 +76,11 @@ class MixerController(
     var isPlaying by mutableStateOf(false)
     var muted by mutableStateOf(false)
         private set
-    var timerRemainingMs by mutableLongStateOf(PlaybackService.TIMER_INACTIVE)
+    /** When the sleep timer ends ([android.os.SystemClock.elapsedRealtime]
+     *  clock), or [PlaybackService.TIMER_INACTIVE]. The UI counts down itself. */
+    var timerEndsAt by mutableLongStateOf(PlaybackService.TIMER_INACTIVE)
         private set
+    val timerRunning: Boolean get() = timerEndsAt != PlaybackService.TIMER_INACTIVE
     var outputMode by mutableStateOf(OutputMode.SPEAKER)
         private set
 
@@ -127,12 +130,12 @@ class MixerController(
     /** Everything the service publishes in its session extras. [activeLayers]
      *  is null when the extras carried no (readable) layer list. */
     fun applySessionState(
-        timerRemainingMs: Long,
+        timerEndsAt: Long,
         outputMode: OutputMode,
         muted: Boolean,
         activeLayers: List<PresetLayer>?,
     ) {
-        this.timerRemainingMs = timerRemainingMs
+        this.timerEndsAt = timerEndsAt
         this.outputMode = outputMode
         this.muted = muted
         if (activeLayers != null) applyActiveLayers(activeLayers)
@@ -350,8 +353,8 @@ private class MediaControllerSession(private val controller: MediaController) : 
 /** Feed one session-extras bundle from the service into the controller. */
 private fun MixerController.applyExtras(extras: Bundle) {
     applySessionState(
-        timerRemainingMs = extras.getLong(
-            PlaybackService.EXTRA_TIMER_REMAINING_MS,
+        timerEndsAt = extras.getLong(
+            PlaybackService.EXTRA_TIMER_ENDS_AT,
             PlaybackService.TIMER_INACTIVE,
         ),
         outputMode = OutputMode.fromName(extras.getString(PlaybackService.EXTRA_OUTPUT_MODE)),

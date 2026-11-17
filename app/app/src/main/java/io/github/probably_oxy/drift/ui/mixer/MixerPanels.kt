@@ -1,5 +1,6 @@
 package io.github.probably_oxy.drift.ui.mixer
 
+import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.probably_oxy.drift.audio.PlaybackService
 import io.github.probably_oxy.drift.data.OutputMode
 import io.github.probably_oxy.drift.data.Preset
 import io.github.probably_oxy.drift.ui.cockpit.AsciiSpinner
@@ -178,14 +180,15 @@ private fun StopButton(enabled: Boolean, onClick: () -> Unit, modifier: Modifier
 /** Compact sleep-timer panel: moon + SLEEP, idle chips or running countdown, and an info strip. */
 @Composable
 internal fun SleepPanel(
-    remainingMs: Long,
+    /** Timer end on the SystemClock.elapsedRealtime clock; TIMER_INACTIVE = off. */
+    endsAt: Long,
     enabled: Boolean,
     onPick: (Int) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDriftColors.current
-    val running = remainingMs > 0
+    val running = endsAt != PlaybackService.TIMER_INACTIVE
     var infoOpen by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
@@ -199,7 +202,7 @@ internal fun SleepPanel(
             Text("SLEEP", color = colors.greenDim, fontFamily = ShareTechMono, fontSize = 13.sp, letterSpacing = 4.sp)
             Spacer(Modifier.weight(1f))
             if (running) {
-                SleepCountdown(remainingMs)
+                SleepCountdown(endsAt)
                 Spacer(Modifier.width(10.dp))
                 Chip("✕", enabled = true, onClick = onCancel)
             } else {
@@ -220,7 +223,7 @@ internal fun SleepPanel(
 }
 
 @Composable
-private fun SleepCountdown(ms: Long) {
+private fun SleepCountdown(endsAt: Long) {
     val colors = LocalDriftColors.current
     val transition = rememberInfiniteTransition(label = "colon")
     val phase by transition.animateFloat(
@@ -229,6 +232,10 @@ private fun SleepCountdown(ms: Long) {
         label = "colonBlink",
     )
     val showColon = phase < 0.5f
+    // Counted down here rather than pushed from the service each second. Reading
+    // `phase` above recomposes this every frame while the screen is shown, and
+    // not at all while it isn't.
+    val ms = endsAt - SystemClock.elapsedRealtime()
     Text(
         text = fmtDuration(ms, showColon),
         color = colors.greenBright,

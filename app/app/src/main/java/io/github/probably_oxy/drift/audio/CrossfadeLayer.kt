@@ -145,6 +145,16 @@ class CrossfadeLayer(
             fade = null
         }
 
+        /** Battery: a parked (standby) deck is stopped outright rather than just
+         *  paused, so it gives up its decoder and its wake-ups until
+         *  [loadSegment] prepares it again. A merely paused deck stayed prepared,
+         *  and the next [setPlaying] (any pause/resume) set it decoding again,
+         *  silently, until the next crossfade. */
+        fun park() {
+            player.volume = 0f
+            player.stop()
+        }
+
         fun release() {
             cancelFade()
             player.removeListener(listener)
@@ -331,8 +341,7 @@ class CrossfadeLayer(
             incoming.player.volume = targetVol * sin(p * HALF_PI)
             if (p >= 1f) {
                 incoming.player.volume = targetVol
-                deck.player.volume = 0f
-                deck.player.playWhenReady = false // park the gap deck
+                deck.park()
                 fading = false
             }
         }
@@ -357,8 +366,7 @@ class CrossfadeLayer(
             outgoing.player.volume = outStart * cos(p * HALF_PI) // equal-power out
             incoming.player.volume = targetVol * sin(p * HALF_PI)  // equal-power in
             if (p >= 1f) {
-                outgoing.player.volume = 0f
-                outgoing.player.playWhenReady = false // park the standby deck
+                outgoing.park()
                 incoming.player.volume = targetVol
                 fading = false
             }

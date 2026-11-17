@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Bundle
 import android.os.CountDownTimer
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.graphics.createBitmap
@@ -34,8 +35,10 @@ import kotlinx.serialization.encodeToString
  *
  * The sleep timer lives HERE, in the always-alive service, not in the Activity:
  * it must keep counting with the screen off and the app backgrounded (the whole
- * point of a sleep timer). Remaining time is broadcast to the UI via the
- * session extras; at zero the mix fades out gently rather than hard-stopping.
+ * point of a sleep timer). Its end time is broadcast to the UI once, via the
+ * session extras, and the UI counts down by itself; the service only wakes
+ * once a minute (for the notification subtitle). At zero the mix fades out
+ * gently rather than hard-stopping.
  */
 class PlaybackService : MediaSessionService() {
 
@@ -44,7 +47,9 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: MixerPlayer
     private var sleepTimer: CountDownTimer? = null
 
-    private var timerRemainingMs = TIMER_INACTIVE
+    /** When the sleep timer ends, on the [SystemClock.elapsedRealtime] clock;
+     *  [TIMER_INACTIVE] when no timer runs. */
+    private var timerEndsAt = TIMER_INACTIVE
     private var outputMode = OutputMode.SPEAKER
 
     private val prefs by lazy { getSharedPreferences("drift_settings", Context.MODE_PRIVATE) }
@@ -103,12 +108,16 @@ class PlaybackService : MediaSessionService() {
 
     private fun startSleepTimer(durationMs: Long) {
         sleepTimer?.cancel()
-        publishTimer(durationMs)
-        sleepTimer = object : CountDownTimer(durationMs, 1000) {
-            override fun onTick(msUntilFinished: Long) = publishTimer(msUntilFinished)
+        timerEndsAt = SystemClock.elapsedRealtime() + durationMs
+        // Battery (GitHub #12): one tick a minute, only to refresh the
+        // notification subtitle. This used to tick (and re-send every extra to
+        // every controller) once a second, all night.
+        sleepTimer = object : CountDownTimer(durationMs, 60_000) {
+            override fun onTick(msUntilFinished: Long) = publishExtras()
             override fun onFinish() {
                 sleepTimer = null
-                publishTimer(TIMER_INACTIVE)
+                timerEndsAt = TIMER_INACTIVE
+                publishExtras()
                 engine.fadeOutAndStop(TIMER_FADE_MS)
             }
         }.start()
@@ -117,7 +126,8 @@ class PlaybackService : MediaSessionService() {
     private fun cancelSleepTimer() {
         sleepTimer?.cancel()
         sleepTimer = null
-        publishTimer(TIMER_INACTIVE)
+        timerEndsAt = TIMER_INACTIVE
+        publishExtras()
     }
 
     // ── Presets ────────────────────────────────────────────────────────────────
@@ -148,16 +158,11 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun publishTimer(remainingMs: Long) {
-        timerRemainingMs = remainingMs
-        publishExtras()
-    }
-
     /** Broadcast current UI-facing state (timer + output mode + mute + active
      *  layers) to all controllers. */
     private fun publishExtras() {
         mediaSession?.sessionExtras = Bundle().apply {
-            putLong(EXTRA_TIMER_REMAINING_MS, timerRemainingMs)
+            putLong(EXTRA_TIMER_ENDS_AT, timerEndsAt)
             putString(EXTRA_OUTPUT_MODE, outputMode.name)
             putBoolean(EXTRA_MUTED, engine.isMuted)
             putString(EXTRA_ACTIVE_LAYERS, PresetStore.DriftJson.encodeToString(engine.activeLayersSnapshot()))
@@ -165,14 +170,17 @@ class PlaybackService : MediaSessionService() {
         player.subtitle = notificationSubtitle()
     }
 
-    /** "3 sounds · muted · timer 42m". Whole minutes (rounded up), so the
-     *  notification changes once a minute rather than on every timer tick. */
+    /** "3 sounds · muted · timer 42m". Whole minutes, rounded up but ignoring
+     *  up to 1s over (a minute tick can land a few ms early or late). */
     private fun notificationSubtitle(): String {
         val n = engine.activeLayerIds().size
         return buildList {
             add(if (n == 1) "1 sound" else "$n sounds")
             if (engine.isMuted) add("muted")
-            if (timerRemainingMs != TIMER_INACTIVE) add("timer ${(timerRemainingMs + 59_999) / 60_000}m")
+            if (timerEndsAt != TIMER_INACTIVE) {
+                val remainingMs = (timerEndsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                add("timer ${(remainingMs + 59_000) / 60_000}m")
+            }
         }.joinToString(" · ")
     }
 
@@ -337,8 +345,9 @@ class PlaybackService : MediaSessionService() {
         const val KEY_OUTPUT_MODE = "outputMode"
         const val KEY_MUTED = "muted"
 
-        /** Session-extras keys the UI reads. [TIMER_INACTIVE] = timer off. */
-        const val EXTRA_TIMER_REMAINING_MS = "timerRemainingMs"
+        /** Session-extras keys the UI reads. The timer's end is an
+         *  [SystemClock.elapsedRealtime] time; [TIMER_INACTIVE] = timer off. */
+        const val EXTRA_TIMER_ENDS_AT = "timerEndsAt"
         const val EXTRA_OUTPUT_MODE = "outputMode"
         const val EXTRA_MUTED = "muted"
         const val EXTRA_ACTIVE_LAYERS = "activeLayers"

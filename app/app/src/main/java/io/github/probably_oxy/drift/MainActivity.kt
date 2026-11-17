@@ -357,8 +357,8 @@ fun MixerScreen(
         ) {
             item {
                 SleepPanel(
-                    remainingMs = mixer.timerRemainingMs,
-                    enabled = mixer.connected && (mixer.activeIds.isNotEmpty() || mixer.timerRemainingMs > 0),
+                    endsAt = mixer.timerEndsAt,
+                    enabled = mixer.connected && (mixer.activeIds.isNotEmpty() || mixer.timerRunning),
                     onPick = { mixer.setTimer(it) },
                     onCancel = { mixer.cancelTimer() },
                     modifier = Modifier.entrance(45),

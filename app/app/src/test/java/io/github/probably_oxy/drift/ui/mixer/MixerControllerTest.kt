@@ -189,7 +189,7 @@ class MixerControllerTest {
         mixer.toggle(rain)
         mixer.applySessionState(60_000L, OutputMode.PHONES, true, activeLayers = null)
         assertEquals(listOf("rain"), mixer.activeIds.toList())
-        assertEquals(60_000L, mixer.timerRemainingMs)
+        assertEquals(60_000L, mixer.timerEndsAt)
         assertEquals(OutputMode.PHONES, mixer.outputMode)
         assertTrue(mixer.muted)
     }
