@@ -26,6 +26,7 @@ yarn-error.log
 # Local-only tooling and planning docs (not for the F-Droid repo, kept locally)
 /tools/
 /MIGRATION_PLAN.md
+/DECODE_ONCE_PLAN.md
 
 # Planning artifacts (not for F-Droid repo)
 drift_sounds.xlsx
