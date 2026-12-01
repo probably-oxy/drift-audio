@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: developer hooks driven over adb. Never in release. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- adb shell am broadcast -n io.github.probably_oxy.drift/.debug.PcmCheckReceiver -->
+        <receiver
+            android:name=".debug.PcmCheckReceiver"
+            android:exported="true" />
+    </application>
+</manifest>
