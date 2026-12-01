@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +57,21 @@ object SoundLibrary {
         _custom.value = load()
         _trims.value = loadTrims()
     }
+
+    /** Bump when a built-in is re-encoded louder/quieter, and list its id under
+     *  the new version in [RESET_TRIMS]: a trim the user set against the old
+     *  file would otherwise stack on the new level. */
+    private const val TRIMS_VERSION = 1
+
+    /** Built-ins whose saved trim is dropped once, keyed by the [TRIMS_VERSION]
+     *  that changed their shipped loudness. */
+    internal val RESET_TRIMS: Map<Int, Set<String>> = mapOf(
+        1 to setOf("marswind", "lifesupport"), // 2026-12-01 re-encode, GitHub #10
+    )
+
+    /** [trims] minus every id re-levelled after [fromVersion]. */
+    internal fun migrateTrims(trims: Map<String, Float>, fromVersion: Int): Map<String, Float> =
+        trims - RESET_TRIMS.filterKeys { it > fromVersion }.values.flatten().toSet()
 
     /** A built-in's [Sound.gainTrim] already includes the user's trim on top of
      *  the catalogue's own loudness correction, so playback needs no extra step. */
@@ -211,13 +227,23 @@ object SoundLibrary {
         return alive
     }
 
-    private fun loadTrims(): Map<String, Float> =
-        if (trimsFile.exists()) {
+    private fun loadTrims(): Map<String, Float> {
+        val stored = if (trimsFile.exists()) {
             runCatching { PresetStore.DriftJson.decodeFromString<Map<String, Float>>(trimsFile.readText()) }
                 .getOrDefault(emptyMap())
         } else {
             emptyMap()
         }
+        val prefs = appContext.getSharedPreferences(LIBRARY_PREFS, Context.MODE_PRIVATE)
+        val from = prefs.getInt(KEY_TRIMS_VERSION, 0)
+        if (from >= TRIMS_VERSION) return stored
+        val migrated = migrateTrims(stored, from)
+        if (migrated != stored) {
+            runCatching { trimsFile.writeText(PresetStore.DriftJson.encodeToString(migrated)) }
+        }
+        prefs.edit { putInt(KEY_TRIMS_VERSION, TRIMS_VERSION) }
+        return migrated
+    }
 
     private fun save() {
         val snapshot = _custom.value
@@ -225,6 +251,8 @@ object SoundLibrary {
     }
 
     private const val MAX_FILE_BYTES = 200L * 1024 * 1024
+    private const val LIBRARY_PREFS = "drift_library"
+    private const val KEY_TRIMS_VERSION = "trims_version"
 }
 
 /**

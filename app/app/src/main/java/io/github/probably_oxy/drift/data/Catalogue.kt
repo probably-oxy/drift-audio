@@ -13,10 +13,11 @@ package io.github.probably_oxy.drift.data
  * it still runs ~2.5 dB under target and needs a proper two-pass loudnorm
  * re-encode to close the gap). Re-measure and update if a sound is re-sourced.
  *
- * Exception: marswind was re-measured 2026-08-17 using full-band LUFS plus
- * an audible-band (>150Hz) check rather than plain K-weighted EBU R128 — see
- * its entry below for why. Full-band LUFS alone under-reports how quiet it
- * sounds on phone speakers.
+ * Exception: marswind and lifesupport were re-encoded 2026-12-01 (GitHub #10)
+ * and are levelled by their AUDIBLE band (`highpass=f=150,ebur128`), not
+ * full-band LUFS: both are mostly low hum phone speakers can't play, so
+ * full-band LUFS over-reports how loud they sound. Don't re-trim them from a
+ * full-band measurement — see their entries below.
  */
 object Catalogue {
 
@@ -144,32 +145,24 @@ object Catalogue {
                 url = "https://www.nasa.gov/solar-system/nasa-insight-lander-detects-stunning-meteoroid-impact-on-mars/",
             ),
             segmentCount = 3,
-            // NOTE: do not "correct" this trim from a full-band LUFS re-measure.
-            // Full-band this file is already on target (-19.3 LUFS); the trim is
-            // justified by the AUDIBLE band only. Measured 2026-09-25 with
-            // `highpass=f=150,ebur128`, the >150Hz band sits at -26.2 LUFS
-            // against a catalogue cluster of ~-21.5 (post-trim), i.e. ~4.7dB
-            // under — which is what the reporter in GitHub #10 still hears
-            // after the 2026-08-17 highpass=100 re-process.
-            // Bounded stopgap, not the full 4.7dB: peaks are -1.8 dBFS and the
-            // voicing limiter knee starts at -1.7 dBFS (27000/32767), so a flat
-            // boost trades headroom for level. +3dB puts ~0.12% of samples into
-            // the soft knee (tanh, asymptotes below 0 dBFS — never hard clips),
-            // which is inaudible on noise-like wind material. That lifts the
-            // audible band to ~-23.2, so it is no longer the quietest sound in
-            // the catalogue (wind is ~-23.9, lifesupport ~-26.6).
-            // In SPEAKER mode the +4dB 150Hz shelf stacks on this file's
-            // peak-dominant band, so it leans on the limiter harder there.
-            // Real fix (not done here): re-encode with highpass ~150-200Hz then
-            // loudnorm, so the audible band gets the loudnorm headroom instead
-            // of the rumble. See sounds/marswind/notes.md.
-            gainTrim = 1.413f, // +3.0 dB
+            // Re-encoded 2026-12-01 (GitHub #10: still needed +6 dB user trim on
+            // top of the old +3 dB gainTrim): highpass 200 + fixed +19.5 dB into a
+            // -1.5 dBFS limiter instead of loudnorm (whose true-peak guard capped
+            // it). Audible band (>150Hz) now -20.8 LUFS, the loud end of the
+            // catalogue (cluster ~-21.5); full-band -16.7 is NOT the number to
+            // level by. Recipe and numbers: tools/process_audio.sh,
+            // sounds/marswind/notes.md. Old saved user trims are reset once
+            // (SoundLibrary.RESET_TRIMS) so they don't stack on the louder file.
+            gainTrim = 1f,
         ),
         Sound(
             id = "lifesupport", name = "Life Support",
             description = "Vents and machinery humming below decks",
             type = SoundType.REC, license = xkeril, segmentCount = 3,
-            gainTrim = 0.806f, // measured -17.63 LUFS avg
+            // Re-encoded 2026-12-01 (GitHub #10) with highpass 150 ahead of
+            // loudnorm: audible band (>150Hz) -24.8 → -20.8 LUFS. Full-band
+            // (~-18.9) would suggest attenuating; don't — see the header note.
+            gainTrim = 1f,
         ),
         Sound(
             id = "thruster", name = "Thruster", description = "Ship engine roar",
