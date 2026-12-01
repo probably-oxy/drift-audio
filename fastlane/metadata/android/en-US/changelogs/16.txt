@@ -1,0 +1,5 @@
+Louder Mars Wind and Life Support, better TalkBack support, and battery savings.
+
+* Mars Wind and Life Support re-processed to sound louder on phone speakers (their saved trim resets once)
+* TalkBack: layer volume can now be adjusted, cards announce on/off, and icon-only buttons have spoken labels
+* Lower battery use: the sleep timer updates once a minute, and idle sound layers fully stop decoding
