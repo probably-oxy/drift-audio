@@ -30,6 +30,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -68,8 +74,10 @@ internal fun Header(onMenu: () -> Unit) {
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
+                    role = Role.Button,
                     onClick = onMenu,
-                ),
+                )
+                .semantics { contentDescription = "Menu" },
             contentAlignment = Alignment.Center,
         ) {
             IconMenu(colors.greenDim, size = 26.dp)
@@ -149,7 +157,8 @@ private fun MuteButton(muted: Boolean, enabled: Boolean, onClick: () -> Unit, mo
             .clip(RoundedCornerShape(7.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(7.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = if (muted) "Unmute" else "Mute" }
             .padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -169,7 +178,8 @@ private fun StopButton(enabled: Boolean, onClick: () -> Unit, modifier: Modifier
             .clip(RoundedCornerShape(7.dp))
             .background(if (enabled) colors.redBg else Color.Transparent)
             .border(1.dp, if (enabled) colors.redLine else colors.cardLine, RoundedCornerShape(7.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = "Stop all" }
             .padding(vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -204,16 +214,16 @@ internal fun SleepPanel(
             if (running) {
                 SleepCountdown(endsAt)
                 Spacer(Modifier.width(10.dp))
-                Chip("✕", enabled = true, onClick = onCancel)
+                Chip("✕", enabled = true, onClick = onCancel, description = "Cancel sleep timer")
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(15, 30, 60, 90).forEach { m ->
-                        Chip("$m", enabled = enabled, onClick = { onPick(m) })
+                        Chip("$m", enabled = enabled, onClick = { onPick(m) }, description = "Sleep in $m minutes")
                     }
                 }
             }
             Spacer(Modifier.width(8.dp))
-            InfoButton(onClick = { infoOpen = !infoOpen })
+            InfoButton(onClick = { infoOpen = !infoOpen }, label = "About the sleep timer")
         }
         InfoStrip(
             open = infoOpen,
@@ -247,13 +257,14 @@ private fun SleepCountdown(endsAt: Long) {
 }
 
 @Composable
-private fun Chip(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun Chip(label: String, enabled: Boolean, onClick: () -> Unit, description: String) {
     val colors = LocalDriftColors.current
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .border(1.dp, colors.cardLine, RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = description }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -281,13 +292,13 @@ internal fun OutputPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("OUTPUT", color = colors.greenDim, fontFamily = ShareTechMono, fontSize = 13.sp, letterSpacing = 4.sp)
             Spacer(Modifier.weight(1f))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.selectableGroup()) {
                 OutputMode.entries.forEach { mode ->
                     OutputButton(mode = mode, selected = mode == selected, onClick = { onSelect(mode) })
                 }
             }
             Spacer(Modifier.width(8.dp))
-            InfoButton(onClick = { infoOpen = !infoOpen })
+            InfoButton(onClick = { infoOpen = !infoOpen }, label = "About output modes")
         }
         InfoStrip(open = infoOpen, text = outputInfo(selected))
     }
@@ -303,7 +314,14 @@ private fun OutputButton(mode: OutputMode, selected: Boolean, onClick: () -> Uni
             .clip(RoundedCornerShape(6.dp))
             .background(if (selected) colors.greenBright.copy(alpha = 0.08f) else Color.Transparent)
             .border(1.dp, if (selected) colors.greenBright else colors.cardLine, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics {
+                contentDescription = when (mode) {
+                    OutputMode.SPEAKER -> "Speaker output"
+                    OutputMode.STEREO -> "Stereo output"
+                    OutputMode.PHONES -> "Headphones output"
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         OutputIcon(mode = mode, tint = tint, size = 20.dp)
@@ -387,6 +405,7 @@ internal fun PresetsSection(
                     enabled = true,
                     onClick = { onDelete(preset) },
                     danger = true,
+                    description = "Delete preset ${preset.name}",
                 )
             }
         }
@@ -401,6 +420,8 @@ internal fun PresetChip(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
     danger: Boolean = false,
+    /** Spoken label when [label] is a symbol (e.g. "×"); null = read [label]. */
+    description: String? = null,
 ) {
     val colors = LocalDriftColors.current
     val borderColor = when {
@@ -420,7 +441,8 @@ internal fun PresetChip(
             .clip(RoundedCornerShape(7.dp))
             .background(colors.cardBg)
             .border(1.dp, borderColor, RoundedCornerShape(7.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(if (description != null) Modifier.clearAndSetSemantics { contentDescription = description } else Modifier)
             .padding(vertical = 12.dp, horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {

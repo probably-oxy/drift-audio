@@ -33,6 +33,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -111,6 +119,8 @@ fun AsciiSpinner(
  *
  * When [onValueChange] is supplied, a horizontal tap or drag across the strip sets the
  * value (clamped 0.05–1) and consumes the gesture so it never toggles the parent card.
+ * It is then also an adjustable slider for accessibility services (GitHub #16):
+ * TalkBack reads "[label], 60%" and swipe/volume-key adjusts it via setProgress.
  *
  * The top lit segment flickers (0.4↔1, ~0.5s, stepped) when active — gated by
  * [LocalReduceMotion]. The infinite transition is always created (so composition shape
@@ -124,6 +134,7 @@ fun VuMeter(
     segments: Int = 14,
     height: Dp = 18.dp,
     onValueChange: ((Float) -> Unit)? = null,
+    label: String = "Volume",
 ) {
     val colors = LocalDriftColors.current
     val flickerEnabled = LocalDriftAnim.current.vuFlicker
@@ -143,6 +154,15 @@ fun VuMeter(
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val gesture = if (onValueChange != null) {
             Modifier
+                .semantics {
+                    contentDescription = label
+                    stateDescription = "${(value.coerceIn(0f, 1f) * 100).roundToInt()}%"
+                    progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(0f, 1f), 0f..1f)
+                    setProgress { target ->
+                        onValueChange(target.coerceIn(0.05f, 1f))
+                        true
+                    }
+                }
                 .pointerInput(Unit) {
                     detectTapGestures { onValueChange((it.x / widthPx).coerceIn(0.05f, 1f)) }
                 }
@@ -184,14 +204,15 @@ fun VuMeter(
  * toggles the layer.
  */
 @Composable
-fun InfoButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun InfoButton(onClick: () -> Unit, modifier: Modifier = Modifier, label: String = "Info") {
     val colors = LocalDriftColors.current
     Box(
         modifier = modifier
             .size(22.dp)
             .clip(RoundedCornerShape(3.dp))
             .border(1.dp, colors.greenLine, RoundedCornerShape(3.dp))
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         androidx.compose.material3.Text(

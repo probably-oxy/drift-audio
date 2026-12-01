@@ -32,6 +32,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -180,12 +185,15 @@ private fun CardFront(
     val colors = LocalDriftColors.current
     val frequencies = remember(sound) { sound.variants.filter { it.kind == VariantKind.FREQUENCY } }
     Column(
+        // A switch for accessibility services: "Rain, on/off" (GitHub #16).
         modifier = modifier
-            .clickable(
+            .toggleable(
+                value = active,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 enabled = enabled,
-                onClick = onToggle,
+                role = Role.Switch,
+                onValueChange = { onToggle() },
             )
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(13.dp, Alignment.CenterVertically),
@@ -202,10 +210,10 @@ private fun CardFront(
                 letterSpacing = 0.5.sp,
             )
             Spacer(Modifier.weight(1f))
-            InfoButton(onClick = onInfo)
+            InfoButton(onClick = onInfo, label = "${sound.name} details")
         }
 
-        VuMeter(value = volume, active = active, onValueChange = onVolume)
+        VuMeter(value = volume, active = active, onValueChange = onVolume, label = "${sound.name} volume")
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsciiSpinner(active = active, fontSize = 11.sp)
@@ -328,7 +336,7 @@ fun TrimRow(
     ) {
         Text("TRIM", color = colors.greenFaint, fontFamily = JetBrainsMono, fontSize = 9.5.sp, letterSpacing = 1.5.sp)
         Spacer(Modifier.width(8.dp))
-        StepButton("−", enabled && trimDb > CustomSound.TRIM_MIN_DB) { onTrim(trimDb - CustomSound.TRIM_STEP_DB) }
+        StepButton("−", "Lower trim", enabled && trimDb > CustomSound.TRIM_MIN_DB) { onTrim(trimDb - CustomSound.TRIM_STEP_DB) }
         Text(
             text = formatDb(trimDb),
             color = colors.greenBright,
@@ -337,9 +345,14 @@ fun TrimRow(
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .width(62.dp)
-                .clickable(enabled = enabled && trimDb != 0f) { onTrim(0f) },
+                .clickable(
+                    enabled = enabled && trimDb != 0f,
+                    onClickLabel = "reset to 0 dB",
+                    role = Role.Button,
+                ) { onTrim(0f) }
+                .clearAndSetSemantics { contentDescription = "Trim ${formatDb(trimDb)}" },
         )
-        StepButton("+", enabled && trimDb < CustomSound.TRIM_MAX_DB) { onTrim(trimDb + CustomSound.TRIM_STEP_DB) }
+        StepButton("+", "Raise trim", enabled && trimDb < CustomSound.TRIM_MAX_DB) { onTrim(trimDb + CustomSound.TRIM_STEP_DB) }
         if (onSuggest != null) {
             Spacer(Modifier.weight(1f))
             Box(
@@ -347,7 +360,8 @@ fun TrimRow(
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(3.dp))
                     .border(1.dp, colors.greenFaint, RoundedCornerShape(3.dp))
-                    .clickable(enabled = enabled, onClick = onSuggest)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onSuggest)
+                    .clearAndSetSemantics { contentDescription = "Suggest this sound for Drift on GitHub" }
                     .padding(horizontal = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -366,7 +380,7 @@ private val CARD_FONT_GROWTH = 90.dp
 
 /** At a limit the step button drops its border AND dims — never colour alone. */
 @Composable
-private fun StepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun StepButton(label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalDriftColors.current
     Box(
         modifier = Modifier
@@ -374,7 +388,8 @@ private fun StepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
             .fillMaxHeight()
             .clip(RoundedCornerShape(3.dp))
             .then(if (enabled) Modifier.border(1.dp, colors.greenLine, RoundedCornerShape(3.dp)) else Modifier)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -401,7 +416,8 @@ private fun BackButton(onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(3.dp))
             .border(1.dp, colors.greenFaint, RoundedCornerShape(3.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = "Back" }
             .padding(horizontal = 8.dp, vertical = 3.dp),
     )
 }
@@ -420,7 +436,7 @@ private fun FrequencyChip(label: String, selected: Boolean, enabled: Boolean, on
             .clip(RoundedCornerShape(3.dp))
             .background(if (selected) colors.greenBright else Color.Transparent)
             .border(1.dp, if (selected) colors.greenBright else colors.greenFaint, RoundedCornerShape(3.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
