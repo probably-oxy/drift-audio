@@ -8,7 +8,8 @@ recordings and deep-space textures, set each to taste, and let the sleep
 timer fade things out. It keeps playing with the screen off, as a proper
 background media app should.
 
-Drift is a native Android app — Kotlin, Jetpack Compose, and Media3. It was
+Drift is a native Android app — Kotlin, Jetpack Compose, and Media3, plus its
+own lightweight mixer for the built-in sounds. It was
 rebuilt from an earlier Capacitor/WebView version specifically to fix
 screen-off playback, which a WebView cannot do reliably.
 
@@ -37,9 +38,12 @@ lands. Full attribution is in [CREDITS.md](CREDITS.md).
   remembers its last volume; dragging a volume meter switches a sound on.
 - Import your own audio as extra layers (copied into the app, never uploaded),
   optionally auto-split into crossfading segments, with a per-sound loudness
-  trim. Found a great free recording? The in-app *Suggest* link opens a GitHub
-  issue form for adding it to the built-in sounds.
+  trim and random breaks. Found a great free recording? The in-app *Suggest*
+  link opens a GitHub issue form for adding it to the built-in sounds.
 - Each layer crossfades between segments so it never audibly loops.
+- Random breaks: Thunder, Thruster, Space Whale and your imported sounds can
+  play continuously or with randomised silent gaps between clips
+  (BUSY / NORM / RARE).
 - Mute the whole mix without tearing it down; Stop All clears it.
 - Built-in presets plus save/recall/delete of your own mixes.
 - Sleep timer (15 / 30 / 60 / 90 minutes) that fades out at zero and keeps
@@ -50,8 +54,23 @@ lands. Full attribution is in [CREDITS.md](CREDITS.md).
   Daylight theme), automatic light/dark switching (follow the system or a
   schedule), and per-effect motion toggles.
 - Fully offline. No network access — the `INTERNET` permission is not declared.
-- Open source under the MIT licence. Recordings under Creative Commons / public
-  domain, full attribution in [CREDITS.md](CREDITS.md).
+- Open source under the MIT licence. Recordings are CC0 or public domain, full
+  attribution in [CREDITS.md](CREDITS.md).
+
+## Battery
+
+Built-in sounds are decoded once and kept as raw audio in the app's cache,
+then mixed into a single audio stream on one thread, so nothing has to
+decode MP3 all night. Imported sounds still play through Media3.
+
+Trade-offs:
+
+- The first time a sound plays after installing or updating Drift (or after
+  Android clears the app's cache) it takes about a second to start, while it
+  is decoded.
+- The decoded audio takes up to about 70 MB of cache storage, depending on
+  which sounds you use. It shows under the app's cache in Android's storage
+  settings and is safe to clear; it is rebuilt when needed.
 
 ## Screenshots
 
@@ -99,7 +118,7 @@ drift-audio/
 │       │   └── ui/       Compose screens, cockpit components, theme
 │       ├── res/raw/      Bundled audio segments the app plays
 │       └── assets/       Bundled font licences (OFL)
-├── docs/                 Planning notes and screenshots
+├── docs/                 Screenshots
 ├── tools/                Development tools (not shipped with the app)
 ├── fastlane/             F-Droid listing metadata
 ├── LICENSE
@@ -129,8 +148,8 @@ Source code is under the [MIT licence](LICENSE).
 
 Audio recordings and the bundled typefaces are under their own licences:
 
-- Recordings: Creative Commons (CC0 and CC BY) and public-domain government
-  works. Full attribution in [CREDITS.md](CREDITS.md).
+- Recordings: CC0 and public-domain government works. Full attribution in
+  [CREDITS.md](CREDITS.md).
 - JetBrains Mono and Share Tech Mono: SIL Open Font License 1.1 (the full text
   ships in the app under `assets/`).
 

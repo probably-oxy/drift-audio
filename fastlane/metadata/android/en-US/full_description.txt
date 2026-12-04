@@ -6,9 +6,11 @@ Features:
 
 * Mix any number of sound layers at independent volumes; each sound remembers its level
 * Import your own audio files as extra layers, with a per-sound loudness trim
+* Random breaks: thunder, engines, whales and your own sounds can play continuously or with randomised silent gaps
 * Built-in presets, plus save, recall, and delete your own mixes
 * Sleep timer with 15, 30, 60, and 90 minute options
 * Background playback with lock-screen and notification media controls
+* Battery-friendly overnight: built-in sounds are decoded once and mixed into a single audio stream
 * Voicing for phone speaker, external speakers, or headphones
 * Four dark themes and a light DAYLIGHT theme, switching automatically with the system or on a schedule
 * Colourblind-safe interface: state is never shown by colour alone
