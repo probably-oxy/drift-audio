@@ -1,0 +1,5 @@
+Random breaks for imported sounds, and a new battery-saving audio engine.
+
+* Imported sounds get BUSY / NORM / RARE: play continuously or with random silent gaps
+* Built-in sounds are now decoded once and mixed on a single audio stream, for lower battery use overnight
+* The first play of a sound after an update may take about a second to start
