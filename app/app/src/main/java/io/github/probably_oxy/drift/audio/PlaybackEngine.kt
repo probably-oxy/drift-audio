@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioManager
 import android.media.AudioAttributes as PlatformAudioAttributes
 import android.media.AudioFocusRequest
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import io.github.probably_oxy.drift.audio.mix.MixEngine
 import io.github.probably_oxy.drift.audio.mix.PcmLayer
@@ -53,10 +55,20 @@ class PlaybackEngine(private val context: Context) {
     private val audioSessionId = audioManager.generateAudioSessionId()
     private var outputMode = OutputMode.SPEAKER
 
-    /** Decode-once engine for built-ins (debug flag until P4; see [MixEngine]).
-     *  Null = every sound uses its own [CrossfadeLayer], as in 0.5.x. */
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Built-ins whose audio couldn't be decoded this session: played by a
+     *  [CrossfadeLayer] instead (see [fallBackToExoPlayer]). */
+    private val undecodable = HashSet<String>()
+
+    /** Decode-once engine for built-ins (see [MixEngine]). Null only in a debug
+     *  build switched off over adb: then every sound uses its own [CrossfadeLayer]. */
     private val mixEngine: MixEngine? =
-        if (MixEngine.isEnabled(context)) MixEngine(context, audioSessionId) else null
+        if (MixEngine.isEnabled(context)) {
+            MixEngine(context, audioSessionId) { id -> mainHandler.post { fallBackToExoPlayer(id) } }
+        } else {
+            null
+        }
 
     init {
         Log.i("DriftEngine", if (mixEngine != null) "decode-once mixer ON" else "ExoPlayer layers")
@@ -117,7 +129,7 @@ class PlaybackEngine(private val context: Context) {
         if (layers.isEmpty()) masterPlaying = true
 
         val layer: LayerPlayback =
-            if (mixEngine?.supports(source) == true) {
+            if (mixEngine?.supports(source) == true && source.id !in undecodable) {
                 PcmLayer(mixEngine, source).also { it.setEqEnabled(eqEnabled) }
             } else {
                 CrossfadeLayer(context, source, audioSessionId, eqEnabled)
@@ -223,6 +235,7 @@ class PlaybackEngine(private val context: Context) {
     }
 
     fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
         layers.values.forEach { it.release() }
         layers.clear()
         mixEngine?.release()
@@ -231,6 +244,18 @@ class PlaybackEngine(private val context: Context) {
     }
 
     // ── Internals ───────────────────────────────────────────────────────────
+
+    /** None of [id]'s files would decode for the mixer (it was silent): play it
+     *  the 0.5.x way instead, for the rest of this session. */
+    private fun fallBackToExoPlayer(id: String) {
+        undecodable += id
+        val old = layers[id] as? PcmLayer ?: return
+        Log.w("DriftEngine", "Falling back to ExoPlayer for $id")
+        old.release()
+        val layer = CrossfadeLayer(context, old.source, audioSessionId, eqEnabled)
+        layers[id] = layer
+        layer.start(play = isPlaying, volume = old.source.volume, master = masterGain())
+    }
 
     private fun applyPlayWhenReady() {
         val play = isPlaying

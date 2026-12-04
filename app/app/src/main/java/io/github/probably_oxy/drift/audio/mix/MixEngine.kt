@@ -17,6 +17,7 @@ import io.github.probably_oxy.drift.data.VariantKind
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
@@ -39,7 +40,13 @@ import java.util.concurrent.atomic.AtomicReferenceArray
  * sound volume goes through the mixer, so it's heard after the buffer
  * ([BUFFER_MS]) drains.
  */
-class MixEngine(context: Context, private val audioSessionId: Int) {
+class MixEngine(
+    context: Context,
+    private val audioSessionId: Int,
+    /** Called (on a decode thread) when none of a sound's segments could be
+     *  decoded, so the caller can play it another way instead of silence. */
+    private val onDecodeFailed: (soundId: String) -> Unit = {},
+) {
 
     private val appContext = context.applicationContext
     private val cache = PcmCache(appContext)
@@ -240,6 +247,9 @@ class MixEngine(context: Context, private val audioSessionId: Int) {
         override val count: Int get() = clips.length()
         override fun clip(index: Int): PcmClip? = clips.get(index)
 
+        private val finished = AtomicInteger()
+        private val failed = AtomicInteger()
+
         /** First segment (random, as the mixer would pick) ahead of the queue. */
         fun startDecoding() {
             val order = source.segments.indices.shuffled()
@@ -254,7 +264,13 @@ class MixEngine(context: Context, private val audioSessionId: Int) {
                     if (cancelled || released) return@execute
                     runCatching { cache.clipFor(source.segments[index]) }
                         .onSuccess { clips.set(index, it) }
-                        .onFailure { Log.e(TAG, "Decode failed: ${source.id} #$index", it) }
+                        .onFailure {
+                            Log.e(TAG, "Decode failed: ${source.id} #$index", it)
+                            failed.incrementAndGet()
+                        }
+                    if (finished.incrementAndGet() == count && failed.get() == count && !cancelled) {
+                        onDecodeFailed(source.id)
+                    }
                 }
             } // RejectedExecutionException after release: nothing to do.
         }
@@ -280,12 +296,13 @@ class MixEngine(context: Context, private val audioSessionId: Int) {
         private const val KEY_ENABLED = "mix_engine"
 
         /**
-         * The P2 debug flag: on by default in debug builds, never in release
-         * until P4. Read when the playback service starts.
+         * Always on in release builds. Debug builds keep an adb switch (see
+         * MixEngineReceiver) to compare against the old per-sound ExoPlayer
+         * path, e.g. for battery reports. Read when the playback service starts.
          */
         fun isEnabled(context: Context): Boolean {
             val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-            return debuggable &&
+            return !debuggable ||
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
         }
 

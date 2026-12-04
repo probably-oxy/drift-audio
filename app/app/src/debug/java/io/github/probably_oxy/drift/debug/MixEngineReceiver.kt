@@ -8,9 +8,10 @@ import io.github.probably_oxy.drift.audio.mix.MixEngine
 import java.io.File
 
 /**
- * Debug builds only: the decode-once P2 flag (DECODE_ONCE_PLAN.md). The new
- * engine is ON by default in debug builds. Takes effect the next time the
- * playback service starts (stop playback and swipe Drift away first):
+ * Debug builds only: switch between the decode-once mixer (default; what
+ * release builds always use) and the old per-sound ExoPlayer path, e.g. to
+ * compare battery use. Takes effect the next time the playback service starts
+ * (stop playback and swipe Drift away first):
  *
  *     adb shell am broadcast -n io.github.probably_oxy.drift/.debug.MixEngineReceiver --ez on false
  *     adb shell am broadcast -n io.github.probably_oxy.drift/.debug.MixEngineReceiver --ez on true
