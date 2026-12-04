@@ -231,7 +231,9 @@ private fun CardFront(
                     frequencies.forEach { freq ->
                         FrequencyChip(
                             label = freq.label,
-                            selected = freq.id == variantId,
+                            // null = an import saved before it had variants (#17);
+                            // it plays continuously, i.e. the default (BUSY).
+                            selected = freq.id == (variantId ?: sound.defaultVariantId),
                             enabled = enabled,
                             onClick = { onVariant(freq.id) },
                         )

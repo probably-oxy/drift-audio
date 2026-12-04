@@ -6,6 +6,7 @@ import android.util.Log
 import io.github.probably_oxy.drift.audio.Segment
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Decode-once cache (see DECODE_ONCE_PLAN.md): each audio segment is decoded
@@ -48,7 +49,14 @@ class PcmCache(context: Context) {
         require(supports(segment)) { "Clipped segments aren't cached: $segment" }
         val file = fileFor(segment)
         PcmFile.read(file)?.let { return it }
+        // One decode per file at a time: two threads (e.g. a sound removed and
+        // re-added mid-decode) must not write the same temp file together.
+        return synchronized(locks.computeIfAbsent(file.name) { Any() }) {
+            PcmFile.read(file) ?: decodeInto(segment, file)
+        }
+    }
 
+    private fun decodeInto(segment: Segment, file: File): PcmClip {
         val t0 = SystemClock.elapsedRealtime()
         val decoded = PcmDecoder.decode(appContext, segment.uri)
         val t1 = SystemClock.elapsedRealtime()
@@ -68,6 +76,8 @@ class PcmCache(context: Context) {
         )
         return PcmFile.read(file) ?: error("Cache file unreadable right after writing: $file")
     }
+
+    private val locks = ConcurrentHashMap<String, Any>()
 
     private fun fileFor(segment: Segment): File = File(dir, key(segment.uri) + ".pcm")
 

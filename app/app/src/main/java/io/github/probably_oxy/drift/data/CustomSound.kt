@@ -38,11 +38,24 @@ data class CustomSound(
         type = SoundType.REC,
         license = LicenseInfo(License.USER),
         segmentCount = segments.size,
+        variants = FREQUENCY_VARIANTS,
+        defaultVariantId = FREQUENCY_VARIANTS.first().id,
         gainTrim = gainLinear,
     )
 
     companion object {
         const val ID_PREFIX = "user:"
+
+        /**
+         * Random breaks for imports (GitHub #17), the same BUSY / NORM / RARE
+         * choice and timings as Thunder. BUSY = continuous, the pre-#17
+         * behaviour, so older presets (no variant saved) sound unchanged.
+         */
+        val FREQUENCY_VARIANTS = listOf(
+            Variant("busy", "BUSY", kind = VariantKind.FREQUENCY),
+            Variant("normal", "NORM", kind = VariantKind.FREQUENCY, minGapMs = 8_000L, maxGapMs = 25_000L),
+            Variant("rare", "RARE", kind = VariantKind.FREQUENCY, minGapMs = 20_000L, maxGapMs = 90_000L),
+        )
 
         /** Trim stepper range/step. Boost is capped at +6 dB: beyond that the
          *  soft limiter would be saturating continuously, not trimming. */

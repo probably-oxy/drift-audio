@@ -4,6 +4,9 @@ import android.content.Context
 import android.media.AudioManager
 import android.media.AudioAttributes as PlatformAudioAttributes
 import android.media.AudioFocusRequest
+import android.util.Log
+import io.github.probably_oxy.drift.audio.mix.MixEngine
+import io.github.probably_oxy.drift.audio.mix.PcmLayer
 import io.github.probably_oxy.drift.data.OutputMode
 import io.github.probably_oxy.drift.data.PresetLayer
 
@@ -25,7 +28,7 @@ import io.github.probably_oxy.drift.data.PresetLayer
  */
 class PlaybackEngine(private val context: Context) {
 
-    private val layers = LinkedHashMap<String, CrossfadeLayer>()
+    private val layers = LinkedHashMap<String, LayerPlayback>()
 
     /** User intent to play the mix. Actual sound also requires [hasFocus]. */
     private var masterPlaying = false
@@ -49,6 +52,15 @@ class PlaybackEngine(private val context: Context) {
     // which runs per-deck via VoicingAudioProcessor — see CrossfadeLayer).
     private val audioSessionId = audioManager.generateAudioSessionId()
     private var outputMode = OutputMode.SPEAKER
+
+    /** Decode-once engine for built-ins (debug flag until P4; see [MixEngine]).
+     *  Null = every sound uses its own [CrossfadeLayer], as in 0.5.x. */
+    private val mixEngine: MixEngine? =
+        if (MixEngine.isEnabled(context)) MixEngine(context, audioSessionId) else null
+
+    init {
+        Log.i("DriftEngine", if (mixEngine != null) "decode-once mixer ON" else "ExoPlayer layers")
+    }
 
     /** SPEAKER applies the bass-lift/treble-tame voicing; STEREO/PHONES are flat. */
     private val eqEnabled: Boolean get() = outputMode == OutputMode.SPEAKER
@@ -104,13 +116,18 @@ class PlaybackEngine(private val context: Context) {
         // First active layer turns playback intent on (tap-to-play UX).
         if (layers.isEmpty()) masterPlaying = true
 
-        val layer = CrossfadeLayer(context, source, audioSessionId, eqEnabled)
+        val layer: LayerPlayback =
+            if (mixEngine?.supports(source) == true) {
+                PcmLayer(mixEngine, source).also { it.setEqEnabled(eqEnabled) }
+            } else {
+                CrossfadeLayer(context, source, audioSessionId, eqEnabled)
+            }
 
         // Insert and acquire focus BEFORE starting: isPlaying depends on the
         // layer count and focus, so both must be settled before the layer fades in.
         layers[source.id] = layer
         ensureFocus()
-        layer.start(play = isPlaying, effectiveVolume = effectiveVolume(source.volume))
+        layer.start(play = isPlaying, volume = source.volume, master = masterGain())
         onStateChanged?.invoke()
     }
 
@@ -128,7 +145,7 @@ class PlaybackEngine(private val context: Context) {
     fun setVolume(id: String, volume: Float) {
         val layer = layers[id] ?: return
         layer.source.volume = volume
-        layer.setEffectiveVolume(effectiveVolume(volume))
+        layer.setVolume(volume, masterGain())
         onStateChanged?.invoke()
     }
 
@@ -138,6 +155,7 @@ class PlaybackEngine(private val context: Context) {
     fun setVariant(id: String, variantId: String?) {
         val layer = layers[id] ?: return
         layer.source.variantId = variantId
+        layer.onVariantChanged()
         onStateChanged?.invoke()
     }
 
@@ -184,6 +202,7 @@ class PlaybackEngine(private val context: Context) {
         abandonFocus()
         layers.values.forEach { it.release() }
         layers.clear()
+        mixEngine?.stopNow()
         onStateChanged?.invoke()
     }
 
@@ -206,6 +225,7 @@ class PlaybackEngine(private val context: Context) {
     fun release() {
         layers.values.forEach { it.release() }
         layers.clear()
+        mixEngine?.release()
         abandonFocus()
         onStateChanged = null
     }
@@ -218,12 +238,13 @@ class PlaybackEngine(private val context: Context) {
     }
 
     private fun applyVolume() {
-        layers.values.forEach { it.setEffectiveVolume(effectiveVolume(it.source.volume)) }
+        val master = masterGain()
+        mixEngine?.setMasterGain(master)
+        layers.values.forEach { it.setVolume(it.source.volume, master) }
     }
 
-    /** A layer's source volume scaled by the transient duck and the mute toggle. */
-    private fun effectiveVolume(vol: Float): Float =
-        if (muted) 0f else vol * duckFactor
+    /** Mix-wide factor on every layer's volume: the mute toggle and the transient duck. */
+    private fun masterGain(): Float = if (muted) 0f else duckFactor
 
     /** Acquire focus if we want playback, have layers, and don't hold it yet. */
     private fun ensureFocus() {

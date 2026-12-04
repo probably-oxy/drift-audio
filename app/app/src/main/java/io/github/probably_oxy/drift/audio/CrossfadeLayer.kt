@@ -40,10 +40,10 @@ import kotlin.random.Random
  */
 class CrossfadeLayer(
     context: Context,
-    val source: FileSoundSource,
+    override val source: FileSoundSource,
     private val audioSessionId: Int,
     eqEnabled: Boolean,
-) {
+) : LayerPlayback {
 
     // One processor per deck — each ExoPlayer has its own audio sink and thus
     // its own filter state (see VoicingAudioProcessor's per-channel Biquad state).
@@ -90,7 +90,7 @@ class CrossfadeLayer(
                     active === this@Deck &&
                     !crossfadeScheduled &&
                     !disposed &&
-                    items.size > 1
+                    (items.size > 1 || hasGap())
                 ) {
                     scheduleCrossfade(this@Deck)
                 }
@@ -192,28 +192,28 @@ class CrossfadeLayer(
             .apply { audioSessionId = this@CrossfadeLayer.audioSessionId }
 
     /** Toggled by the engine when [io.github.probably_oxy.drift.data.OutputMode] changes. */
-    fun setEqEnabled(enabled: Boolean) {
+    override fun setEqEnabled(enabled: Boolean) {
         voicingA.eqEnabled = enabled
         voicingB.eqEnabled = enabled
     }
 
     /** Live per-sound trim (user imports). Heard once the AudioTrack buffer drains. */
-    fun setGainTrim(gainLinear: Float) {
+    override fun setGainTrim(gainLinear: Float) {
         voicingA.gainLinear = gainLinear
         voicingB.gainLinear = gainLinear
     }
 
     // ── Engine-facing API ────────────────────────────────────────────────────
 
-    fun start(play: Boolean, effectiveVolume: Float) {
+    override fun start(play: Boolean, volume: Float, master: Float) {
         playing = play
-        targetVol = effectiveVolume
+        targetVol = volume * master
         val seg = nextSeg()
         active.loadSegment(seg, startVolume = 0f)
         if (play) fadeIn(active)
     }
 
-    fun setPlaying(play: Boolean) {
+    override fun setPlaying(play: Boolean) {
         if (play == playing) return
         playing = play
         deckA.player.playWhenReady = play
@@ -223,13 +223,26 @@ class CrossfadeLayer(
         if (play && !fading && !gapping && active.player.volume <= 0.001f) fadeIn(active)
     }
 
-    fun setEffectiveVolume(volume: Float) {
-        targetVol = volume
-        if (!fading && !gapping) active.player.volume = volume
+    override fun setVolume(volume: Float, master: Float) {
+        targetVol = volume * master
+        if (!fading && !gapping) active.player.volume = targetVol
     }
 
+    /**
+     * The variant itself is read live from [source] at the next segment end.
+     * A single-segment sound (a short import) arms no segment-end trigger
+     * while continuous, so switching it to a gap variant arms one now (#17).
+     */
+    override fun onVariantChanged() {
+        val deck = active
+        if (disposed || gapping || fading || deck.crossfadeScheduled || !hasGap()) return
+        if (deck.player.playbackState == Player.STATE_READY) scheduleCrossfade(deck)
+    }
+
+    private fun hasGap(): Boolean = (activeFrequencyGapMs()?.second ?: 0L) > 0L
+
     /** Fade both decks out over [durationMs], then release. */
-    fun releaseWithFadeOut(durationMs: Long = REMOVE_FADE_MS) {
+    override fun releaseWithFadeOut(durationMs: Long) {
         disposed = true
         deckA.cancelFade()
         deckB.cancelFade()
@@ -243,7 +256,7 @@ class CrossfadeLayer(
         }
     }
 
-    fun release() {
+    override fun release() {
         disposed = true
         handler.removeCallbacksAndMessages(null)
         deckA.release()
@@ -270,6 +283,9 @@ class CrossfadeLayer(
     private fun onSegmentNearEnd(deck: Deck) {
         val gap = activeFrequencyGapMs()
         if (gap == null || gap.second <= 0L) {
+            // A single segment switched back to continuous: nothing to do but
+            // keep looping; let a later variant change arm the trigger again.
+            if (items.size <= 1) deck.crossfadeScheduled = false
             crossfadeToNext()
         } else {
             fadeToSilenceThenGap(deck, Random.nextLong(gap.first, gap.second + 1))
@@ -425,7 +441,6 @@ class CrossfadeLayer(
     private companion object {
         const val CROSSFADE_MS = 4500L
         const val FADE_IN_MS = 1500L
-        const val REMOVE_FADE_MS = 800L
         const val STEP_MS = 40L
         const val HALF_PI = (PI / 2).toFloat()
     }

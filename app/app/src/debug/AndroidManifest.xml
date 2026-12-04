@@ -6,5 +6,9 @@
         <receiver
             android:name=".debug.PcmCheckReceiver"
             android:exported="true" />
+        <!-- Decode-once engine on/off: see MixEngineReceiver.kt for the adb command. -->
+        <receiver
+            android:name=".debug.MixEngineReceiver"
+            android:exported="true" />
     </application>
 </manifest>

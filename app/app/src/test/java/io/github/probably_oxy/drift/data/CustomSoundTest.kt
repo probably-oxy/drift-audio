@@ -2,6 +2,7 @@ package io.github.probably_oxy.drift.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CustomSoundTest {
@@ -62,6 +63,26 @@ class CustomSoundTest {
             val len = s.endMs!! - s.startMs
             assert(len in 45_000L..60_000L) { "window $len ms out of range" }
         }
+    }
+
+    // ── Random breaks (#17) ─────────────────────────────────────────────────
+
+    @Test
+    fun toSound_offersBusyNormRare_defaultContinuous() {
+        val sound = custom(trimDb = 0f).toSound()
+        assertEquals(listOf("BUSY", "NORM", "RARE"), sound.variants.map { it.label })
+        assertTrue(sound.variants.all { it.kind == VariantKind.FREQUENCY })
+        assertEquals("busy", sound.defaultVariantId)
+        assertEquals(0L, sound.variants.first().maxGapMs)
+    }
+
+    @Test
+    fun importGaps_matchThunder() {
+        // Promised on #17: the same choice as Thunder's chips.
+        val thunder = Catalogue.byId("thunder")!!.variants
+        val imports = CustomSound.FREQUENCY_VARIANTS
+        assertEquals(thunder.map { Triple(it.id, it.minGapMs, it.maxGapMs) },
+            imports.map { Triple(it.id, it.minGapMs, it.maxGapMs) })
     }
 
     private fun custom(trimDb: Float) = CustomSound(
