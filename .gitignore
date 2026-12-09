@@ -27,9 +27,9 @@ yarn-error.log
 /tools/
 /MIGRATION_PLAN.md
 /DECODE_ONCE_PLAN.md
+/MIXER_V2_PLAN.md
 
-# Planning artifacts (not for F-Droid repo)
-drift_sounds.xlsx
+# Sound sources and working files (not for F-Droid repo)
 /sounds/
 
 # Claude Code extension state
@@ -54,7 +54,6 @@ local.properties
 
 # AI assistant context (local only — not shipped to the repo)
 CLAUDE.md
-CLAUDE_CODE_BRIEF.md
 HANDOFF.md
 HANDOFF_ARCHIVE.md
 .github/copilot-instructions.md

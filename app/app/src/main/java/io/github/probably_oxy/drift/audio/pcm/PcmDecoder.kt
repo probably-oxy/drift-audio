@@ -79,7 +79,7 @@ object PcmDecoder {
      * through the resource's file descriptor. Anything else (file://) goes in
      * as a plain URI.
      */
-    private fun setSource(extractor: MediaExtractor, context: Context, uri: String) {
+    internal fun setSource(extractor: MediaExtractor, context: Context, uri: String) {
         val parsed = uri.toUri()
         if (parsed.scheme == RAW_RESOURCE_SCHEME) {
             val resId = parsed.lastPathSegment?.toIntOrNull() ?: error("Unsupported raw resource URI: $uri")

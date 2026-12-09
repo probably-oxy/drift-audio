@@ -18,10 +18,10 @@ import kotlin.math.sin
 object Resampler {
 
     /** Taps on each side of the centre. 32 → ~80 dB stopband with Blackman. */
-    private const val HALF_TAPS = 32
+    internal const val HALF_TAPS = 32
 
     /** Passband edge, as a fraction of the lower Nyquist (leaves a transition band). */
-    private const val CUTOFF = 0.95
+    internal const val CUTOFF = 0.95
 
     /**
      * Resample interleaved [input] ([channels] channels) from [fromRate] to
@@ -65,7 +65,7 @@ object Resampler {
      * frame `base - HALF_TAPS + 1 + j` for an output whose fractional input
      * position is `phase / up`. Each phase is normalised to unity DC gain.
      */
-    private fun filterTable(up: Int, cutoff: Double): DoubleArray {
+    internal fun filterTable(up: Int, cutoff: Double): DoubleArray {
         val taps = 2 * HALF_TAPS
         val table = DoubleArray(up * taps)
         for (phase in 0 until up) {
@@ -93,5 +93,5 @@ object Resampler {
         return 0.42 - 0.5 * cos(a) + 0.08 * cos(2 * a)
     }
 
-    private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
+    internal tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
 }
