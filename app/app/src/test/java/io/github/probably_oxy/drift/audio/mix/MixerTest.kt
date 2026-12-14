@@ -1,6 +1,8 @@
 package io.github.probably_oxy.drift.audio.mix
 
 import io.github.probably_oxy.drift.audio.pcm.PcmClip
+import io.github.probably_oxy.drift.data.EqCurve
+import io.github.probably_oxy.drift.data.OutputMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,7 +10,9 @@ import org.junit.Test
 import java.nio.ShortBuffer
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /** Runs at 1 kHz so 1 frame = 1 ms: fade-in 1500 frames, crossfade 4500. */
@@ -209,15 +213,67 @@ class MixerTest {
         assertEquals(-1000, out[2 * 1800 + 1].toInt())
     }
 
+    /** Steady-state amplitude of a [hz] sine (amplitude 1000) through [eq], at 48 kHz. */
+    private fun level(hz: Double, eq: EqCurve, amp: Double = 1000.0): Double {
+        val rate = 48_000
+        val m = Mixer(rate, Random(1))
+        m.setEq(eq)
+        // A whole number of cycles per clip, so its loop is seamless.
+        val frames = rate
+        val clip = ShortArray(frames) { (amp * sin(2 * PI * hz * it / rate)).toInt().toShort() }
+        m.addLayer("a", Segs(PcmClip(rate, 1, ShortBuffer.wrap(clip))), 1f, 1f, null)
+        m.left(2 * rate) // past the fade-in and the filters' settling
+        // RMS × √2: the amplitude whatever the samples' phase (a 16 kHz sine
+        // has 3 samples a cycle, so its peak sample misses the true peak).
+        val l = m.left(rate / 2)
+        return sqrt(l.sumOf { it.toDouble() * it } / l.size) * sqrt(2.0)
+    }
+
+    private fun db(level: Double) = 20 * log10(level / 1000.0)
+
     @Test
-    fun `speaker EQ lifts the bass by 4 dB, and is flat when off`() {
-        // At the real rate: the 6 kHz shelf doesn't exist at 1 kHz.
+    fun `flat EQ is bit-exact`() {
+        val m = Mixer(48_000, Random(1))
+        val clip = PcmClip(48_000, 1, ShortBuffer.wrap(ShortArray(48_000) { ((it * 7919) % 20_001 - 10_000).toShort() }))
+        m.addLayer("a", Segs(clip), 1f, 1f, null)
+        val l = m.left(96_000)
+        for (t in 72_000 until 96_000) assertEquals(clip.samples.get(t % 48_000).toInt(), l[t])
+    }
+
+    @Test
+    fun `speaker factory curve keeps the bass and tames the treble, gain-compensated`() {
+        val speaker = EqCurve.factory(OutputMode.SPEAKER) // +4 / 0 / -3
+        assertEquals(0.0, db(level(40.0, speaker)), 0.5) // +4 shelf, -4 pre-gain
+        assertEquals(-4.0, db(level(1000.0, speaker)), 1.0) // mostly just the pre-gain
+        assertEquals(-7.0, db(level(16_000.0, speaker)), 0.6) // -3 shelf, -4 pre-gain
+    }
+
+    @Test
+    fun `each band hits its gain at its centre`() {
+        assertEquals(-12.0, db(level(40.0, EqCurve(lowDb = -12f))), 0.6)
+        assertEquals(-12.0, db(level(1000.0, EqCurve(midDb = -12f))), 0.3)
+        assertEquals(-12.0, db(level(16_000.0, EqCurve(highDb = -12f))), 0.6)
+        // Cuts don't touch the other bands much.
+        assertEquals(0.0, db(level(1000.0, EqCurve(lowDb = -12f, highDb = -12f))), 1.5)
+    }
+
+    @Test
+    fun `boosts are gain-compensated, so a loud mix stays out of the limiter`() {
+        val max = EqCurve(6f, 6f, 6f)
+        assertEquals(0.0, db(level(1000.0, max)), 0.3)
+        // 20 000 in → ~20 000 out: under the limiter's knee (27 000), no saturation.
+        assertEquals(20_000.0, level(1000.0, max, amp = 20_000.0), 400.0)
+    }
+
+    @Test
+    fun `an EQ change is crossfaded over one block, without a click`() {
         val m = Mixer(48_000, Random(1))
         m.addLayer("a", Segs(PcmClip(48_000, 1, ShortBuffer.wrap(ShortArray(480_000) { 1000 }))), 1f, 1f, null)
         assertEquals(1000, m.left(96_000)[95_999])
-        m.setEqEnabled(true)
-        val l = m.left(48_000)
-        assertEquals(1585.0, l.last().toDouble(), 5.0) // 10^(4/20) at DC
+        m.setEq(EqCurve(lowDb = -12f))
+        val l = m.left(4800) + m.left(48_000)
+        l.toList().zipWithNext().forEachIndexed { i, (a, b) -> assertTrue("jump at $i: $a -> $b", abs(a - b) <= 3) }
+        assertEquals(251, l.last(), 3) // DC through a -12 dB shelf
     }
 
     @Test

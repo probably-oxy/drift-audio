@@ -3,6 +3,8 @@ package io.github.probably_oxy.drift.ui.mixer
 import io.github.probably_oxy.drift.data.License
 import io.github.probably_oxy.drift.data.LicenseInfo
 import io.github.probably_oxy.drift.data.LayerMemoryStore
+import io.github.probably_oxy.drift.data.EqBand
+import io.github.probably_oxy.drift.data.EqCurve
 import io.github.probably_oxy.drift.data.OutputMode
 import io.github.probably_oxy.drift.data.Preset
 import io.github.probably_oxy.drift.data.PresetLayer
@@ -31,9 +33,10 @@ class MixerControllerTest {
         val calls = mutableListOf<String>()
         var mutedNow = false
         var output = OutputMode.SPEAKER
+        val curves = EqCurve.allFrom(null).toMutableMap()
 
         fun publish() {
-            mixer.applySessionState(-1L, output, mutedNow, layers.values.toList())
+            mixer.applySessionState(-1L, output, mutedNow, layers.values.toList(), eqCurves = curves.toMap())
         }
 
         private fun changed(call: String) {
@@ -63,6 +66,11 @@ class MixerControllerTest {
         override fun setOutputMode(mode: OutputMode) {
             output = mode
             changed("output $mode")
+        }
+
+        override fun setEq(mode: OutputMode, curve: EqCurve) {
+            curves[mode] = curve
+            changed("eq $mode")
         }
 
         override fun setMuted(muted: Boolean) {
@@ -202,6 +210,46 @@ class MixerControllerTest {
         assertEquals(0.9f, mixer.volumes["rain"])
         assertEquals("a", mixer.variantIds["rain"])
         assertEquals(0.5f, mixer.volumes["wind"])
+    }
+
+    // ── EQ ─────────────────────────────────────────────────────────────────
+
+    @Test
+    fun eq_eachOutputModeKeepsItsOwnCurve() {
+        val (mixer, service) = connected()
+        assertEquals(EqCurve.factory(OutputMode.SPEAKER), mixer.eq)
+        assertFalse(mixer.eqEdited)
+        mixer.setEqBand(EqBand.LOW, 6f)
+        assertEquals(6f, mixer.eq.lowDb)
+        assertTrue(mixer.eqEdited)
+        mixer.setOutput(OutputMode.PHONES)
+        assertEquals(EqCurve.FLAT, mixer.eq)
+        mixer.setEqBand(EqBand.HIGH, -20f) // clamped
+        assertEquals(EqCurve.MIN_DB, mixer.eq.highDb)
+        mixer.setOutput(OutputMode.SPEAKER)
+        assertEquals(6f, mixer.eq.lowDb)
+        assertEquals(6f, service.curves[OutputMode.SPEAKER]!!.lowDb)
+    }
+
+    @Test
+    fun eq_resetRestoresTheModesFactoryCurve_andSkipsNoOps() {
+        val (mixer, service) = connected()
+        mixer.setEqBand(EqBand.MID, -4f)
+        mixer.resetEq()
+        assertEquals(EqCurve.factory(OutputMode.SPEAKER), mixer.eq)
+        val n = service.calls.size
+        mixer.resetEq() // already factory: nothing sent
+        mixer.setEqBand(EqBand.MID, 0.2f) // snaps to 0 = unchanged
+        assertEquals(n, service.calls.size)
+    }
+
+    @Test
+    fun echo_carriesTheFailedLayers() {
+        val (mixer, _) = connected()
+        mixer.applySessionState(-1L, OutputMode.SPEAKER, false, emptyList(), failedIds = listOf("user:x"))
+        assertEquals(listOf("user:x"), mixer.failedIds.toList())
+        mixer.applySessionState(-1L, OutputMode.SPEAKER, false, emptyList())
+        assertTrue(mixer.failedIds.isEmpty())
     }
 
     // ── mute / stop / presets ──────────────────────────────────────────────

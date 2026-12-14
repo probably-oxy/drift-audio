@@ -5,9 +5,9 @@ package io.github.probably_oxy.drift.data
  * device. Deliberately NOT part of a [Preset] (an existing architecture rule:
  * output mode is a global setting, not saved per-mix).
  *
- * SPEAKER applies a small-speaker voicing (bass lift + treble tame); STEREO and
- * PHONES are both flat pass-through — same as the web app, where the two were
- * identical. They stay distinct labels so the choice reads naturally to users.
+ * Each mode is in effect an EQ preset: it selects its own [EqCurve], which the
+ * user can edit. SPEAKER's factory curve is a small-speaker voicing (bass lift
+ * + treble tame); STEREO and PHONES start flat.
  */
 enum class OutputMode(val label: String) {
     SPEAKER("SPEAKER"),

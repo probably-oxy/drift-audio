@@ -24,6 +24,8 @@ import io.github.probably_oxy.drift.audio.AudioFiles
 import io.github.probably_oxy.drift.audio.PlaybackService
 import io.github.probably_oxy.drift.data.CustomSound
 import io.github.probably_oxy.drift.data.LayerMemoryStore
+import io.github.probably_oxy.drift.data.EqBand
+import io.github.probably_oxy.drift.data.EqCurve
 import io.github.probably_oxy.drift.data.OutputMode
 import io.github.probably_oxy.drift.data.Preset
 import io.github.probably_oxy.drift.data.PresetLayer
@@ -48,6 +50,7 @@ interface MixerSession {
     fun setTimer(durationMs: Long)
     fun cancelTimer()
     fun setOutputMode(mode: OutputMode)
+    fun setEq(mode: OutputMode, curve: EqCurve)
     fun setMuted(muted: Boolean)
     fun applyPreset(preset: Preset)
     fun stop()
@@ -83,6 +86,15 @@ class MixerController(
     val timerRunning: Boolean get() = timerEndsAt != PlaybackService.TIMER_INACTIVE
     var outputMode by mutableStateOf(OutputMode.SPEAKER)
         private set
+
+    /** Every output mode's tone curve, mirrored from the service. */
+    val eqCurves = mutableStateMapOf<OutputMode, EqCurve>().apply { putAll(EqCurve.allFrom(null)) }
+
+    /** The curve playing now: the selected output mode's. */
+    val eq: EqCurve get() = eqCurves[outputMode] ?: EqCurve.factory(outputMode)
+
+    /** The selected mode's curve differs from its factory curve (RESET would change it). */
+    val eqEdited: Boolean get() = eq != EqCurve.factory(outputMode)
 
     val activeIds = mutableStateListOf<String>()
 
@@ -138,7 +150,9 @@ class MixerController(
         muted: Boolean,
         activeLayers: List<PresetLayer>?,
         failedIds: List<String> = emptyList(),
+        eqCurves: Map<OutputMode, EqCurve>? = null,
     ) {
+        eqCurves?.forEach { (mode, curve) -> if (this.eqCurves[mode] != curve) this.eqCurves[mode] = curve }
         this.timerEndsAt = timerEndsAt
         this.outputMode = outputMode
         this.muted = muted
@@ -217,6 +231,20 @@ class MixerController(
     fun setOutput(mode: OutputMode) {
         outputMode = mode // optimistic; the service echoes it back via extras
         session?.setOutputMode(mode)
+    }
+
+    /** Set one band of the selected mode's curve (clamped and snapped to a step). */
+    fun setEqBand(band: EqBand, db: Float) = sendEq(eq.with(band, db))
+
+    /** Back to the selected mode's factory curve. */
+    fun resetEq() = sendEq(EqCurve.factory(outputMode))
+
+    private fun sendEq(curve: EqCurve) {
+        val s = session ?: return
+        val mode = outputMode
+        if (eqCurves[mode] == curve) return
+        eqCurves[mode] = curve // optimistic; the service echoes it back via extras
+        s.setEq(mode, curve)
     }
 
     // Mute: silence the mix (effective volume 0) while every layer keeps running
@@ -341,6 +369,17 @@ private class MediaControllerSession(private val controller: MediaController) : 
             Bundle().apply { putString(PlaybackService.KEY_OUTPUT_MODE, mode.name) },
         )
 
+    override fun setEq(mode: OutputMode, curve: EqCurve) =
+        send(
+            PlaybackService.ACTION_SET_EQ,
+            Bundle().apply {
+                putString(PlaybackService.KEY_OUTPUT_MODE, mode.name)
+                putFloat(PlaybackService.KEY_EQ_LOW, curve.lowDb)
+                putFloat(PlaybackService.KEY_EQ_MID, curve.midDb)
+                putFloat(PlaybackService.KEY_EQ_HIGH, curve.highDb)
+            },
+        )
+
     override fun setMuted(muted: Boolean) =
         send(
             PlaybackService.ACTION_SET_MUTE,
@@ -373,6 +412,11 @@ private fun MixerController.applyExtras(extras: Bundle) {
             }.getOrNull()
         },
         failedIds = extras.getStringArrayList(PlaybackService.EXTRA_FAILED_LAYERS).orEmpty(),
+        eqCurves = extras.getString(PlaybackService.EXTRA_EQ_CURVES)?.let { json ->
+            runCatching {
+                EqCurve.allFrom(PresetStore.DriftJson.decodeFromString<Map<String, EqCurve>>(json))
+            }.getOrNull()
+        },
     )
 }
 

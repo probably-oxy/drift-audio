@@ -19,8 +19,9 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.probably_oxy.drift.R
-import io.github.probably_oxy.drift.data.SoundLibrary
+import io.github.probably_oxy.drift.data.EqCurve
 import io.github.probably_oxy.drift.data.OutputMode
+import io.github.probably_oxy.drift.data.SoundLibrary
 import io.github.probably_oxy.drift.data.Preset
 import io.github.probably_oxy.drift.data.PresetStore
 import kotlinx.serialization.decodeFromString
@@ -51,6 +52,10 @@ class PlaybackService : MediaSessionService() {
      *  [TIMER_INACTIVE] when no timer runs. */
     private var timerEndsAt = TIMER_INACTIVE
     private var outputMode = OutputMode.SPEAKER
+
+    /** Each output mode's tone curve (MIXER_V2_PLAN.md Part B); the selected
+     *  mode's is the one playing. Saved with the other global settings. */
+    private var eqCurves: Map<OutputMode, EqCurve> = EqCurve.allFrom(null)
 
     private val prefs by lazy { getSharedPreferences("drift_settings", Context.MODE_PRIVATE) }
 
@@ -84,9 +89,16 @@ class PlaybackService : MediaSessionService() {
             ),
         )
 
-        // Restore the saved output mode (global setting, not part of a preset).
+        // Restore the saved output mode and tone curves (global settings, not
+        // part of a preset). No curves saved yet (0.6.x) = factory curves,
+        // which sound exactly as the old fixed SPEAKER voicing / flat did.
         outputMode = OutputMode.fromName(prefs.getString(PREF_OUTPUT_MODE, null))
-        engine.setOutputMode(outputMode)
+        eqCurves = EqCurve.allFrom(
+            prefs.getString(PREF_EQ_CURVES, null)?.let { json ->
+                runCatching { PresetStore.DriftJson.decodeFromString<Map<String, EqCurve>>(json) }.getOrNull()
+            },
+        )
+        engine.setEq(currentEq())
         publishExtras()
     }
 
@@ -164,6 +176,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession?.sessionExtras = Bundle().apply {
             putLong(EXTRA_TIMER_ENDS_AT, timerEndsAt)
             putString(EXTRA_OUTPUT_MODE, outputMode.name)
+            putString(EXTRA_EQ_CURVES, PresetStore.DriftJson.encodeToString(EqCurve.toStored(eqCurves)))
             putBoolean(EXTRA_MUTED, engine.isMuted)
             putString(EXTRA_ACTIVE_LAYERS, PresetStore.DriftJson.encodeToString(engine.activeLayersSnapshot()))
             putStringArrayList(EXTRA_FAILED_LAYERS, ArrayList(engine.failedLayerIds()))
@@ -188,7 +201,19 @@ class PlaybackService : MediaSessionService() {
     private fun setOutputMode(mode: OutputMode) {
         outputMode = mode
         prefs.edit { putString(PREF_OUTPUT_MODE, mode.name) }
-        engine.setOutputMode(mode)
+        engine.setEq(currentEq())
+        publishExtras()
+    }
+
+    private fun currentEq(): EqCurve = eqCurves[outputMode] ?: EqCurve.factory(outputMode)
+
+    /** Edit [mode]'s curve (RESET = its factory curve); heard at once if it's the selected mode. */
+    private fun setEq(mode: OutputMode, curve: EqCurve) {
+        eqCurves = eqCurves + (mode to curve.sanitized())
+        prefs.edit {
+            putString(PREF_EQ_CURVES, PresetStore.DriftJson.encodeToString(EqCurve.toStored(eqCurves)))
+        }
+        if (mode == outputMode) engine.setEq(currentEq())
         publishExtras()
     }
 
@@ -207,6 +232,7 @@ class PlaybackService : MediaSessionService() {
                     .add(SessionCommand(ACTION_CANCEL_TIMER, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_APPLY_PRESET, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_SET_OUTPUT_MODE, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_SET_EQ, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_SET_MUTE, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_SET_VARIANT, Bundle.EMPTY))
                     .add(SessionCommand(ACTION_SET_TRIM, Bundle.EMPTY))
@@ -289,6 +315,18 @@ class PlaybackService : MediaSessionService() {
                     setOutputMode(OutputMode.fromName(args.getString(KEY_OUTPUT_MODE)))
                     return success()
                 }
+                ACTION_SET_EQ -> {
+                    val mode = OutputMode.fromName(args.getString(KEY_OUTPUT_MODE))
+                    setEq(
+                        mode,
+                        EqCurve(
+                            lowDb = args.getFloat(KEY_EQ_LOW),
+                            midDb = args.getFloat(KEY_EQ_MID),
+                            highDb = args.getFloat(KEY_EQ_HIGH),
+                        ),
+                    )
+                    return success()
+                }
                 ACTION_STOP_ALL -> {
                     // Same path as the in-app STOP (MixerPlayer.handleStop).
                     player.stop()
@@ -337,6 +375,10 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_SET_VARIANT = "io.github.probably_oxy.drift.SET_VARIANT"
         const val ACTION_SET_TRIM = "io.github.probably_oxy.drift.SET_TRIM"
         const val ACTION_STOP_ALL = "io.github.probably_oxy.drift.STOP_ALL"
+        const val ACTION_SET_EQ = "io.github.probably_oxy.drift.SET_EQ"
+        const val KEY_EQ_LOW = "eqLow"
+        const val KEY_EQ_MID = "eqMid"
+        const val KEY_EQ_HIGH = "eqHigh"
         const val KEY_SOUND_ID = "soundId"
         const val KEY_GAIN = "gain"
         const val KEY_VOLUME = "volume"
@@ -350,6 +392,9 @@ class PlaybackService : MediaSessionService() {
          *  [SystemClock.elapsedRealtime] time; [TIMER_INACTIVE] = timer off. */
         const val EXTRA_TIMER_ENDS_AT = "timerEndsAt"
         const val EXTRA_OUTPUT_MODE = "outputMode"
+
+        /** Every output mode's tone curve, as JSON (mode name → [EqCurve]). */
+        const val EXTRA_EQ_CURVES = "eqCurves"
         const val EXTRA_MUTED = "muted"
         const val EXTRA_ACTIVE_LAYERS = "activeLayers"
 
@@ -359,5 +404,6 @@ class PlaybackService : MediaSessionService() {
 
         private const val TIMER_FADE_MS = 4000L
         private const val PREF_OUTPUT_MODE = "outputMode"
+        private const val PREF_EQ_CURVES = "eqCurves"
     }
 }

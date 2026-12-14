@@ -12,6 +12,7 @@ import io.github.probably_oxy.drift.audio.pcm.ImportPcmCache
 import io.github.probably_oxy.drift.audio.pcm.PcmCache
 import io.github.probably_oxy.drift.audio.pcm.PcmClip
 import io.github.probably_oxy.drift.data.CustomSound
+import io.github.probably_oxy.drift.data.EqCurve
 import io.github.probably_oxy.drift.data.VariantKind
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -116,7 +117,7 @@ class MixEngine(
         post { mixer.setGap(source.id, gap) }
     }
 
-    fun setEqEnabled(enabled: Boolean) = post { mixer.setEqEnabled(enabled) }
+    fun setEq(curve: EqCurve) = post { mixer.setEq(curve) }
 
     fun setPlaying(play: Boolean) = post { playing = play }
 

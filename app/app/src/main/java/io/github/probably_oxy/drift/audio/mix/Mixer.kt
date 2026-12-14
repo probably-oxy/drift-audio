@@ -2,10 +2,12 @@ package io.github.probably_oxy.drift.audio.mix
 
 import io.github.probably_oxy.drift.audio.Biquad
 import io.github.probably_oxy.drift.audio.SoftLimiter
+import io.github.probably_oxy.drift.data.EqCurve
 import io.github.probably_oxy.drift.audio.pcm.PcmClip
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -64,7 +66,7 @@ class StreamChunk(val clip: PcmClip, val lapEnd: Boolean)
  * playback and can't drift from the audio.
  *
  * Per layer: segment × fade envelope × volume × gain trim. On the sum: the
- * SPEAKER EQ (when on) and one soft limiter (decision 1: limiter on the mix).
+ * master EQ ([setEq], MIXER_V2_PLAN.md Part B) and one soft limiter.
  * Mute and duck are not here — [MixEngine] applies them as the output's track
  * volume, which takes effect at once instead of after the buffer drains.
  */
@@ -77,16 +79,14 @@ class Mixer(
     /** Removed layers still fading out. Kept apart so a re-added id is a new layer. */
     private val leaving = ArrayList<Layer>()
 
-    private var eqEnabled = false
-    private var eqNeedsReset = true
-    private val lowShelf = Biquad.lowShelf(
-        SPEAKER_LOW_SHELF_HZ, SPEAKER_LOW_SHELF_GAIN_DB, sampleRate,
-    )
-    private val highShelf = Biquad.highShelf(
-        SPEAKER_HIGH_SHELF_HZ, SPEAKER_HIGH_SHELF_GAIN_DB, sampleRate,
-    )
-    private val lowState = Array(2) { Biquad.State() }
-    private val highState = Array(2) { Biquad.State() }
+    /** The master EQ as it sounds now. */
+    private var eq = EqChain(EqCurve.FLAT, sampleRate)
+
+    /** The previous EQ, still crossfading out for one block after a change. */
+    private var eqFrom: EqChain? = null
+    private var eqPending: EqCurve? = null
+    private val eqState = Array(2) { Array(3) { Biquad.State() } }
+    private val eqFromState = Array(2) { Array(3) { Biquad.State() } }
 
     private var mixL = FloatArray(0)
     private var mixR = FloatArray(0)
@@ -135,10 +135,9 @@ class Mixer(
         layers[id]?.gap = gap
     }
 
-    fun setEqEnabled(enabled: Boolean) {
-        if (enabled == eqEnabled) return
-        eqEnabled = enabled
-        eqNeedsReset = true
+    /** The master tone curve; heard from the next block, crossfaded over it (no click). */
+    fun setEq(curve: EqCurve) {
+        eqPending = curve
     }
 
     // ── Rendering ────────────────────────────────────────────────────────────
@@ -161,21 +160,64 @@ class Mixer(
             if (layer.done) it.remove()
         }
 
-        if (eqNeedsReset) {
-            lowState.forEach(Biquad.State::reset)
-            highState.forEach(Biquad.State::reset)
-            eqNeedsReset = false
+        eqPending?.let { curve ->
+            eqPending = null
+            if (curve != eq.curve) {
+                // Run the old and new filters side by side for this block, both
+                // from the same history, and crossfade from one to the other.
+                eqFrom = eq
+                for (ch in 0..1) for (b in 0..2) eqFromState[ch][b].copyFrom(eqState[ch][b])
+                eq = EqChain(curve, sampleRate)
+            }
         }
-        val eq = eqEnabled
+        val from = eqFrom
+        eqFrom = null
+        val to = eq
         for (i in 0 until frames) {
-            var l = mixL[i]
-            var r = mixR[i]
-            if (eq) {
-                l = highShelf.process(lowShelf.process(l, lowState[0]), highState[0])
-                r = highShelf.process(lowShelf.process(r, lowState[1]), highState[1])
+            var l = to.process(mixL[i], eqState[0])
+            var r = to.process(mixR[i], eqState[1])
+            if (from != null) {
+                val t = (i + 1).toFloat() / frames
+                val fl = from.process(mixL[i], eqFromState[0])
+                val fr = from.process(mixR[i], eqFromState[1])
+                l = fl + (l - fl) * t
+                r = fr + (r - fr) * t
             }
             out[2 * i] = SoftLimiter.limit(l).toInt().toShort()
             out[2 * i + 1] = SoftLimiter.limit(r).toInt().toShort()
+        }
+    }
+
+    /** One EQ setting: pre-gain, then low shelf → peak → high shelf (see [EqCurve]). */
+    private class EqChain(val curve: EqCurve, rate: Int) {
+        private val flat = curve.isFlat
+        private val pre = 10f.pow(curve.preGainDb / 20f)
+
+        // A band at or above Nyquist (only in tests at low rates) is left out.
+        private val stages: List<Biquad?> = listOf(
+            Biquad.lowShelf(EqCurve.LOW_HZ, curve.lowDb, rate),
+            Biquad.peaking(EqCurve.MID_HZ, curve.midDb, EqCurve.MID_Q, rate),
+            Biquad.highShelf(EqCurve.HIGH_HZ, curve.highDb, rate),
+        ).zip(listOf(EqCurve.LOW_HZ, EqCurve.MID_HZ, EqCurve.HIGH_HZ)) { f, hz -> f.takeIf { hz < rate / 2f } }
+        private val low = stages[0]
+        private val mid = stages[1]
+        private val high = stages[2]
+
+        fun process(x: Float, s: Array<Biquad.State>): Float {
+            if (flat) {
+                // Exactly the input (a 0 dB biquad isn't, quite, in floats), with
+                // the history a 0 dB filter would have, so the next change starts clean.
+                for (st in s) {
+                    st.x2 = st.x1; st.x1 = x
+                    st.y2 = st.y1; st.y1 = x
+                }
+                return x
+            }
+            var y = x * pre
+            if (low != null) y = low.process(y, s[0])
+            if (mid != null) y = mid.process(y, s[1])
+            if (high != null) y = high.process(y, s[2])
+            return y
         }
     }
 
@@ -507,10 +549,5 @@ class Mixer(
         const val REMOVE_FADE_MS = 800L
         private const val HALF_PI = (PI / 2).toFloat()
 
-        // SPEAKER voicing: bass lift + treble tame for a phone loudspeaker.
-        const val SPEAKER_LOW_SHELF_HZ = 150f
-        const val SPEAKER_LOW_SHELF_GAIN_DB = 4f
-        const val SPEAKER_HIGH_SHELF_HZ = 6000f
-        const val SPEAKER_HIGH_SHELF_GAIN_DB = -3f
     }
 }

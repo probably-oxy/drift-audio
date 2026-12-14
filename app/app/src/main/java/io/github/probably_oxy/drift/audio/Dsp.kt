@@ -38,8 +38,8 @@ internal object SoftLimiter {
 }
 
 /**
- * A single biquad shelving filter (RBJ Audio EQ Cookbook formulas), Direct
- * Form I. Coefficients are fixed at construction; [State] carries the
+ * A single biquad filter — shelving or peaking (RBJ Audio EQ Cookbook
+ * formulas), Direct Form I. Coefficients are fixed at construction; [State] carries the
  * per-channel history so one [Biquad] instance can filter multiple channels.
  */
 internal class Biquad(
@@ -57,6 +57,10 @@ internal class Biquad(
 
         fun reset() {
             x1 = 0f; x2 = 0f; y1 = 0f; y2 = 0f
+        }
+
+        fun copyFrom(o: State) {
+            x1 = o.x1; x2 = o.x2; y1 = o.y1; y2 = o.y2
         }
     }
 
@@ -78,6 +82,22 @@ internal class Biquad(
 
         fun highShelf(f0Hz: Float, gainDb: Float, sampleRate: Int): Biquad =
             shelf(f0Hz, gainDb, sampleRate, isLow = false)
+
+        /** Peaking (bell) filter: [gainDb] at [f0Hz], bandwidth set by [q]. */
+        fun peaking(f0Hz: Float, gainDb: Float, q: Float, sampleRate: Int): Biquad {
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * Math.PI * f0Hz / sampleRate
+            val alpha = sin(w0) / (2.0 * q)
+            val cosW0 = cos(w0)
+            val a0 = 1 + alpha / a
+            return Biquad(
+                ((1 + alpha * a) / a0).toFloat(),
+                (-2 * cosW0 / a0).toFloat(),
+                ((1 - alpha * a) / a0).toFloat(),
+                (-2 * cosW0 / a0).toFloat(),
+                ((1 - alpha / a) / a0).toFloat(),
+            )
+        }
 
         private fun shelf(f0Hz: Float, gainDb: Float, sampleRate: Int, isLow: Boolean): Biquad {
             val a = 10.0.pow(gainDb / 40.0)

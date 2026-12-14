@@ -8,7 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import io.github.probably_oxy.drift.audio.mix.MixEngine
-import io.github.probably_oxy.drift.data.OutputMode
+import io.github.probably_oxy.drift.data.EqCurve
 import io.github.probably_oxy.drift.data.PresetLayer
 
 /**
@@ -47,16 +47,11 @@ class PlaybackEngine(private val context: Context) {
     private val audioManager =
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    private var outputMode = OutputMode.SPEAKER
-
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val mix = MixEngine(context, audioManager.generateAudioSessionId()) { id ->
         mainHandler.post { onDecodeFailed(id) }
     }
-
-    /** SPEAKER applies the bass-lift/treble-tame voicing; STEREO/PHONES are flat. */
-    private val eqEnabled: Boolean get() = outputMode == OutputMode.SPEAKER
 
     private val focusRequest: AudioFocusRequest =
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -168,11 +163,8 @@ class PlaybackEngine(private val context: Context) {
         onStateChanged?.invoke()
     }
 
-    /** Global listening-context voicing; applied to every active layer. */
-    fun setOutputMode(mode: OutputMode) {
-        outputMode = mode
-        mix.setEqEnabled(eqEnabled)
-    }
+    /** The master tone curve (the selected output mode's, as the user set it). */
+    fun setEq(curve: EqCurve) = mix.setEq(curve)
 
     // ── Global transport (drives the notification play/pause) ────────────────
 
