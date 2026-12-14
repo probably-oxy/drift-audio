@@ -26,10 +26,10 @@ class DecodedPcm(
  * main thread.
  *
  * Gapless: an MP3 starts with the encoder's delay (1105 samples for the
- * shipped files) and ends with padding. ExoPlayer trims these when it plays
+ * shipped files) and ends with padding. ExoPlayer trimmed these when it played
  * the file; this decoder trims them too, from the extractor's
  * "encoder-delay"/"encoder-padding" values, so a cached loop is exactly as
- * long as the one ExoPlayer plays and still loops without a click.
+ * long as the one ExoPlayer played and still loops without a click.
  */
 object PcmDecoder {
 

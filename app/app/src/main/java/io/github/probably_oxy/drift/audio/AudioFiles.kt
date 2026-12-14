@@ -1,7 +1,6 @@
 package io.github.probably_oxy.drift.audio
 
 import android.net.Uri
-import androidx.media3.datasource.RawResourceDataSource
 import io.github.probably_oxy.drift.R
 import io.github.probably_oxy.drift.data.Sound
 import io.github.probably_oxy.drift.data.SoundLibrary
@@ -47,6 +46,10 @@ object AudioFiles {
         "thruster" to listOf(R.raw.aud_thruster_0, R.raw.aud_thruster_1, R.raw.aud_thruster_2),
     )
 
+    /** Built-ins' URI scheme, `rawresource:///<id>`, as [io.github.probably_oxy.drift.audio.pcm.PcmDecoder]
+     *  opens it (the form Media3 used when ExoPlayer played them). */
+    private const val RAW_RESOURCE_SCHEME = "rawresource"
+
     /** True for sounds that actually have audio to play (built-in or imported). */
     fun isPlayable(sound: Sound): Boolean =
         segments.containsKey(sound.id) || SoundLibrary.customById(sound.id) != null
@@ -59,7 +62,7 @@ object AudioFiles {
         segments[sound.id]?.let { resIds ->
             return FileSoundSource(
                 sound,
-                resIds.map { Segment(RawResourceDataSource.buildRawResourceUri(it).toString()) },
+                resIds.map { Segment("$RAW_RESOURCE_SCHEME:///$it") },
             )
         }
         val custom = SoundLibrary.customById(sound.id) ?: return null

@@ -166,6 +166,7 @@ class PlaybackService : MediaSessionService() {
             putString(EXTRA_OUTPUT_MODE, outputMode.name)
             putBoolean(EXTRA_MUTED, engine.isMuted)
             putString(EXTRA_ACTIVE_LAYERS, PresetStore.DriftJson.encodeToString(engine.activeLayersSnapshot()))
+            putStringArrayList(EXTRA_FAILED_LAYERS, ArrayList(engine.failedLayerIds()))
         }
         player.subtitle = notificationSubtitle()
     }
@@ -351,6 +352,9 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_OUTPUT_MODE = "outputMode"
         const val EXTRA_MUTED = "muted"
         const val EXTRA_ACTIVE_LAYERS = "activeLayers"
+
+        /** Active sounds whose audio couldn't be decoded (silent; card shows an error). */
+        const val EXTRA_FAILED_LAYERS = "failedLayers"
         const val TIMER_INACTIVE = -1L
 
         private const val TIMER_FADE_MS = 4000L

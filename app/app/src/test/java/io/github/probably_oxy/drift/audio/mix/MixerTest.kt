@@ -19,8 +19,46 @@ class MixerTest {
 
     private class Segs(vararg clips: PcmClip?) : SegmentSet {
         val clips = arrayOf(*clips)
+        val played = ArrayList<Int>()
         override val count get() = clips.size
         override fun clip(index: Int) = clips[index]
+        override fun onPlay(index: Int) {
+            played += index
+        }
+    }
+
+    /**
+     * A looping stream whose passes are chunks of [chunkFrames]; each sample is
+     * 1 + its frame's position in the pass, so joins can be checked exactly.
+     * Only [budget] chunks are "decoded" (null after that = starved).
+     */
+    private class Ramp(private vararg val chunkFrames: Int, var budget: Int = Int.MAX_VALUE) : PcmStream {
+        private var next = 0
+        private var made: StreamChunk? = null
+        val lap = chunkFrames.sum()
+
+        override fun peek(): StreamChunk? {
+            if (budget <= 0) return null
+            made?.let { return it }
+            val k = next % chunkFrames.size
+            val start = chunkFrames.take(k).sum()
+            val clip = PcmClip(RATE, 1, ShortBuffer.wrap(ShortArray(chunkFrames[k]) { (1 + start + it).toShort() }))
+            return StreamChunk(clip, lapEnd = k == chunkFrames.size - 1).also { made = it }
+        }
+
+        override fun poll(): StreamChunk? {
+            val c = peek() ?: return null
+            made = null
+            next++
+            budget--
+            return c
+        }
+    }
+
+    private class StreamSegs(val stream: PcmStream) : SegmentSet {
+        override val count get() = 1
+        override fun clip(index: Int): PcmClip? = null
+        override fun stream(index: Int) = stream
     }
 
     private fun mixer() = Mixer(RATE, Random(1))
@@ -180,6 +218,65 @@ class MixerTest {
         m.setEqEnabled(true)
         val l = m.left(48_000)
         assertEquals(1585.0, l.last().toDouble(), 5.0) // 10^(4/20) at DC
+    }
+
+    @Test
+    fun `stream chunks join sample-exactly and loop at the end of each pass`() {
+        val m = mixer()
+        val ramp = Ramp(2000, 2000, 700)
+        m.addLayer("a", StreamSegs(ramp), 1f, 1f, null)
+        val l = m.left(20_000)
+        for (t in 1500 until 20_000) assertEquals("frame $t", 1 + t % ramp.lap, l[t])
+    }
+
+    @Test
+    fun `a starved stream is silent, then resumes where it stopped`() {
+        val m = mixer()
+        val ramp = Ramp(2000, 2000, 2000, budget = 1)
+        m.addLayer("a", StreamSegs(ramp), 1f, 1f, null)
+        val out = IntArray(4000)
+        for (b in 0 until 40) m.left(100).copyInto(out, b * 100) // 100-frame blocks, like the engine
+        assertEquals(1 + 1999, out[1999])
+        assertTrue(out.copyOfRange(2000, 4000).all { it == 0 })
+        ramp.budget = Int.MAX_VALUE
+        val l = m.left(1000)
+        // Picks up at the next block with the next chunk's first frame: nothing skipped.
+        assertEquals(1 + 2000, l[0])
+        assertEquals(1 + 2999, l[999])
+    }
+
+    @Test
+    fun `a stream with a gap fades out by the end of its pass, then starts the next pass`() {
+        val m = mixer()
+        val ramp = Ramp(5000, 5000, 3000) // a 13 s pass; its end is known one chunk ahead
+        m.addLayer("a", StreamSegs(ramp), 1f, 1f, Mixer.GapMs(2000, 2000))
+        val l = m.left(20_000)
+        assertEquals(1 + 8000, l[8000]) // full level until the decision at 13000 − 4500
+        assertTrue(l[12_990] in 1..200) // nearly faded
+        assertTrue(l.copyOfRange(13_000, 15_001).all { it == 0 })
+        // The next pass starts from its first frame (the fading voice didn't eat into it).
+        assertEquals(1 + 1500 + 10, l[15_000 + 1500 + 10])
+    }
+
+    @Test
+    fun `a stream whose pass end is known late still fades out in time`() {
+        val m = mixer()
+        val ramp = Ramp(2000, 2000, 2000) // chunks shorter than the 4.5 s fade
+        m.addLayer("a", StreamSegs(ramp), 1f, 1f, Mixer.GapMs(1000, 1000))
+        val l = m.left(10_000)
+        assertTrue(l[5990] in 1..100)
+        assertTrue(l.copyOfRange(6000, 7001).all { it == 0 })
+        assertEquals(1 + 1600, l[7000 + 1600])
+    }
+
+    @Test
+    fun `the mixer reports each segment it starts`() {
+        val m = mixer()
+        val segs = Segs(dc(1000, 10_000), dc(2000, 10_000), dc(3000, 10_000))
+        m.addLayer("a", segs, 1f, 1f, null)
+        m.left(30_000)
+        assertTrue(segs.played.size >= 5)
+        segs.played.zipWithNext().forEach { (a, b) -> assertTrue("repeated $a", a != b) }
     }
 
     private companion object {

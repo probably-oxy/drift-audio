@@ -2,7 +2,6 @@ package io.github.probably_oxy.drift.audio.mix
 
 import io.github.probably_oxy.drift.audio.Biquad
 import io.github.probably_oxy.drift.audio.SoftLimiter
-import io.github.probably_oxy.drift.audio.VoicingAudioProcessor
 import io.github.probably_oxy.drift.audio.pcm.PcmClip
 import kotlin.math.PI
 import kotlin.math.cos
@@ -19,7 +18,34 @@ import kotlin.random.Random
 interface SegmentSet {
     val count: Int
     fun clip(index: Int): PcmClip?
+
+    /**
+     * Non-null when segment [index] is too long to hold whole (an unsplit long
+     * user import): it then plays from this stream, chunk after chunk, and
+     * [clip] is ignored for it. Only for single-segment sounds — one cursor.
+     */
+    fun stream(index: Int): PcmStream? = null
+
+    /** The mixer just started segment [index]. Mixer thread: must not block. */
+    fun onPlay(index: Int) {}
 }
+
+/**
+ * A long segment decoded ahead in chunks (MIXER_V2_PLAN.md, A2) and read
+ * front to back by the mixer thread. Chunks join back to back without a
+ * fade; the last chunk of each pass through the file has [StreamChunk.lapEnd],
+ * and the chunk after it starts the next pass (the loop). Must be safe to call
+ * while another thread decodes.
+ */
+interface PcmStream {
+    /** The next chunk without taking it; null if it isn't decoded yet. */
+    fun peek(): StreamChunk?
+
+    /** Take the next chunk; null if it isn't decoded yet (the mixer plays silence). */
+    fun poll(): StreamChunk?
+}
+
+class StreamChunk(val clip: PcmClip, val lapEnd: Boolean)
 
 /**
  * The decode-once mixer core (DECODE_ONCE_PLAN.md, P2): every active sound,
@@ -27,8 +53,8 @@ interface SegmentSet {
  * types and no threads — [MixEngine] owns the audio thread and calls every
  * method here from it, so nothing in this class is synchronised.
  *
- * Same behaviour as the per-sound ExoPlayer path ([io.github.probably_oxy.drift.audio.CrossfadeLayer]),
- * same constants: each layer plays one segment, and [CROSSFADE_MS] before its
+ * Same behaviour (and constants) as the per-sound ExoPlayer path it replaced
+ * (CrossfadeLayer, removed in 0.7): each layer plays one segment, and [CROSSFADE_MS] before its
  * end (never earlier than halfway) either equal-power crossfades into the next
  * random, non-repeating segment, or — for a FREQUENCY variant with a gap —
  * fades out, stays silent for a random gap, then fades the next segment in.
@@ -54,10 +80,10 @@ class Mixer(
     private var eqEnabled = false
     private var eqNeedsReset = true
     private val lowShelf = Biquad.lowShelf(
-        VoicingAudioProcessor.LOW_SHELF_HZ, VoicingAudioProcessor.LOW_SHELF_GAIN_DB, sampleRate,
+        SPEAKER_LOW_SHELF_HZ, SPEAKER_LOW_SHELF_GAIN_DB, sampleRate,
     )
     private val highShelf = Biquad.highShelf(
-        VoicingAudioProcessor.HIGH_SHELF_HZ, VoicingAudioProcessor.HIGH_SHELF_GAIN_DB, sampleRate,
+        SPEAKER_HIGH_SHELF_HZ, SPEAKER_HIGH_SHELF_GAIN_DB, sampleRate,
     )
     private val lowState = Array(2) { Biquad.State() }
     private val highState = Array(2) { Biquad.State() }
@@ -157,18 +183,75 @@ class Mixer(
 
     // ── One sound ────────────────────────────────────────────────────────────
 
-    /** One playing segment with its own fade envelope (from → to over len frames). */
-    private class Voice(val clip: PcmClip, val seg: Int, crossfadeFrames: Long) {
-        val len = clip.frames
+    /**
+     * One playing segment with its own fade envelope (from → to over len
+     * frames). A clip voice loops its clip; a stream voice ([stream] non-null)
+     * moves on to the stream's next chunk at the end of each one.
+     */
+    private class Voice(
+        var clip: PcmClip,
+        val seg: Int,
+        private val crossfadeFrames: Long,
+        val stream: PcmStream? = null,
+        /** Stream voices: the current chunk is the last of its pass. */
+        var lapEnd: Boolean = false,
+    ) {
+        var len = clip.frames
         var pos = 0
         var envFrom = 1f
         var envTo = 1f
         var envLen = 0L
         var envPos = 0L
-
-        /** Frame in the segment where the end-of-segment decision is taken. */
-        val triggerAt = maxOf(len / 2L, len - crossfadeFrames).toInt()
         var triggered = false
+
+        /** Stream voice at a chunk end whose next chunk isn't decoded yet: silent. */
+        var starved = false
+
+        /**
+         * Frame in the current chunk where the end-of-segment decision is
+         * taken; [Int.MAX_VALUE] if it isn't in this chunk (or isn't known yet,
+         * for a stream whose last chunk isn't decoded).
+         */
+        fun triggerAt(): Int {
+            if (stream == null) return maxOf(len / 2L, len - crossfadeFrames).toInt()
+            val toEnd = framesToLapEnd() ?: return Int.MAX_VALUE
+            val at = (pos + toEnd - crossfadeFrames).coerceAtLeast(0)
+            return if (at >= len) Int.MAX_VALUE else at.toInt()
+        }
+
+        /** Stream voices: frames from [pos] to the end of this pass, if known yet. */
+        fun framesToLapEnd(): Long? {
+            val here = (len - pos).toLong()
+            if (lapEnd) return here
+            val next = stream?.peek() ?: return null
+            return if (next.lapEnd) here + next.clip.frames else null
+        }
+
+        /**
+         * At the end of the current chunk, go on to the next. False if the voice
+         * can't go on: starved (retried later), or [stopAtLapEnd] and this was
+         * the last chunk of its pass.
+         */
+        fun advance(stopAtLapEnd: Boolean): Boolean {
+            val s = stream ?: run {
+                pos = 0
+                triggered = false // a looping single segment re-decides each lap
+                return true
+            }
+            while (true) {
+                if (lapEnd && !starved) {
+                    if (stopAtLapEnd) return false
+                    triggered = false // a new pass re-decides near its end
+                }
+                val next = s.poll() ?: run { starved = true; return false }
+                starved = false
+                clip = next.clip
+                len = clip.frames
+                pos = 0
+                lapEnd = next.lapEnd
+                if (len > 0) return true
+            }
+        }
 
         fun fade(from: Float, to: Float, frames: Long) {
             envFrom = from
@@ -249,12 +332,18 @@ class Mixer(
                         return
                     }
                 }
-                val c = cur
-                val o = old
+                // A starved stream voice retries here, once per chunk; until its
+                // next chunk is decoded it adds nothing (silence, not a stall).
+                val c = cur?.takeIf { !it.starved || it.advance(stopAtLapEnd = false) }
+                val o = old?.takeIf { !it.starved || it.advance(stopAtLapEnd = true) }
+                if (old != null && o == null && !old!!.starved) {
+                    endOld() // a fading stream voice reached the end of its pass
+                    continue
+                }
                 // Frames until the next event, so the inner loop is plain math.
                 var n = (frames - i).toLong()
                 if (c != null) {
-                    if (!c.triggered && o == null) n = min(n, (c.triggerAt - c.pos).toLong().coerceAtLeast(1))
+                    if (!c.triggered && old == null) n = min(n, (c.triggerAt() - c.pos).toLong().coerceAtLeast(1))
                     n = min(n, (c.len - c.pos).toLong())
                     if (c.fading) n = min(n, c.envLen - c.envPos)
                 }
@@ -278,6 +367,7 @@ class Mixer(
         }
 
         private fun addFrame(v: Voice, g: Float, outL: FloatArray, outR: FloatArray, at: Int) {
+            if (v.pos >= v.len) return // starved stream voice, or a zero-length chunk
             val a = v.env() * g
             val ch = v.clip.channels
             val s = v.clip.samples
@@ -299,6 +389,15 @@ class Mixer(
             afterChunk()
         }
 
+        /** The fading-out voice is gone: start the gap it was fading into, if any. */
+        private fun endOld() {
+            old = null
+            if (pendingGap >= 0) {
+                gapLeft = pendingGap
+                pendingGap = -1
+            }
+        }
+
         /** Handle whatever event the last chunk ran into. */
         private fun afterChunk() {
             if (leaveLen >= 0 && leavePos >= leaveLen) {
@@ -306,23 +405,20 @@ class Mixer(
                 return
             }
             old?.let { o ->
-                if (o.pos >= o.len) o.pos = 0
-                if (!o.fading && o.envTo == 0f) {
-                    old = null
-                    if (pendingGap >= 0) {
-                        gapLeft = pendingGap
-                        pendingGap = -1
-                    }
+                // A stream voice fading out stops at the end of its pass rather
+                // than reading on into the next one (the next voice's start).
+                if (o.pos >= o.len && !o.starved && !o.advance(stopAtLapEnd = true) && !o.starved) {
+                    endOld()
+                } else if (!o.starved && !o.fading && o.envTo == 0f) {
+                    endOld()
                 }
             }
             val c = cur ?: return
-            if (c.pos >= c.len) {
-                c.pos = 0
-                c.triggered = false // a looping single segment re-decides each lap
-            }
+            if (c.pos >= c.len && !c.starved) c.advance(stopAtLapEnd = false)
+            if (c.starved) return
             // Deferred while the previous segment is still fading out (only a
             // segment shorter than two crossfades gets here that early).
-            if (!c.triggered && old == null && c.pos >= c.triggerAt) {
+            if (!c.triggered && old == null && c.pos >= c.triggerAt()) {
                 c.triggered = true
                 onSegmentNearEnd(c)
             }
@@ -333,7 +429,10 @@ class Mixer(
             val g = gap
             if (g != null && g.maxMs > 0) {
                 // Fade to silence, then a random gap, then the next segment fades in.
-                c.fade(c.env(), 0f, crossfadeFrames)
+                // A stream fades out by the end of its pass (sooner if that's known late).
+                val fadeLen = if (c.stream == null) crossfadeFrames
+                else min(crossfadeFrames, c.framesToLapEnd() ?: crossfadeFrames).coerceAtLeast(1)
+                c.fade(c.env(), 0f, fadeLen)
                 old = c
                 cur = null
                 pendingGap = msToFrames(
@@ -346,7 +445,8 @@ class Mixer(
                 next.fade(0f, 1f, crossfadeFrames)
                 cur = next
             }
-            // else: single segment, continuous — it just loops.
+            // else: single segment, continuous — it just loops (a stream plays on
+            // into its next pass).
         }
 
         /** Bring in a segment with the fade-in. False if none is decoded yet. */
@@ -363,20 +463,38 @@ class Mixer(
             val n = segments.count
             if (n <= 0) return null
             val start = random.nextInt(n)
-            var fallback: Voice? = null
+            var fallback = -1
             for (step in 0 until n) {
                 val seg = (start + step) % n
-                val clip = segments.clip(seg) ?: continue
-                if (clip.frames <= 0) continue
+                if (!isReady(seg)) continue
                 if (seg == lastSeg && n > 1) {
-                    fallback = Voice(clip, seg, crossfadeFrames)
+                    fallback = seg
                     continue
                 }
-                lastSeg = seg
-                return Voice(clip, seg, crossfadeFrames)
+                return voiceFor(seg)
             }
-            if (fallback != null) lastSeg = fallback.seg
-            return fallback
+            return if (fallback >= 0) voiceFor(fallback) else null
+        }
+
+        private fun isReady(seg: Int): Boolean {
+            val stream = segments.stream(seg)
+            if (stream != null) return stream.peek() != null
+            return (segments.clip(seg)?.frames ?: 0) > 0
+        }
+
+        private fun voiceFor(seg: Int): Voice? {
+            val stream = segments.stream(seg)
+            val voice = if (stream != null) {
+                val head = stream.poll() ?: return null
+                Voice(head.clip, seg, crossfadeFrames, stream, head.lapEnd).also {
+                    if (it.len == 0) it.advance(stopAtLapEnd = false)
+                }
+            } else {
+                Voice(segments.clip(seg) ?: return null, seg, crossfadeFrames)
+            }
+            lastSeg = seg
+            segments.onPlay(seg)
+            return voice
         }
     }
 
@@ -388,5 +506,11 @@ class Mixer(
         const val FADE_IN_MS = 1500L
         const val REMOVE_FADE_MS = 800L
         private const val HALF_PI = (PI / 2).toFloat()
+
+        // SPEAKER voicing: bass lift + treble tame for a phone loudspeaker.
+        const val SPEAKER_LOW_SHELF_HZ = 150f
+        const val SPEAKER_LOW_SHELF_GAIN_DB = 4f
+        const val SPEAKER_HIGH_SHELF_HZ = 6000f
+        const val SPEAKER_HIGH_SHELF_GAIN_DB = -3f
     }
 }

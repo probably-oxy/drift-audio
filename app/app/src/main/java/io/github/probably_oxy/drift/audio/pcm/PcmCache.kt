@@ -18,8 +18,8 @@ import java.util.concurrent.ConcurrentHashMap
  * update (which may change res/raw) starts a fresh cache, and the old folder
  * is deleted.
  *
- * Only whole files are supported for now (built-in sounds); user imports with
- * clip windows stay on the ExoPlayer path.
+ * Whole files only (built-in sounds); user imports go through
+ * [ImportPcmCache] / the mix engine's import decoding instead.
  */
 class PcmCache(context: Context) {
 

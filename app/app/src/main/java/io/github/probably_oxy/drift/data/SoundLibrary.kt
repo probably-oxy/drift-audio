@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.edit
+import io.github.probably_oxy.drift.audio.pcm.PcmStreamDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -162,6 +163,7 @@ object SoundLibrary {
                 input.use { inp -> dest.outputStream().use { out -> copyCapped(inp, out, MAX_FILE_BYTES) } }
                     ?: return fail(dir, "File ${i + 1} is over 200 MB")
                 val probe = probe(dest) ?: return fail(dir, "File ${i + 1} isn't a playable audio file")
+                if (!decodes(dest)) return fail(dir, "File ${i + 1}: this phone can't decode its audio format")
                 segments += CustomSound.split(fileName, probe.durationMs, autoSplit)
             }
             if (segments.isEmpty()) return fail(dir, "No files selected")
@@ -186,9 +188,9 @@ object SoundLibrary {
     private class Probe(val durationMs: Long?)
 
     /**
-     * Null = not audio. Lenient on purpose: the platform retriever knows fewer
-     * formats than ExoPlayer, so a file is only rejected when it reports neither
-     * an audio track nor a duration. A null duration means "playable, don't split".
+     * Null = not audio. Lenient on purpose (some files report no duration or
+     * no has-audio flag): a file is only rejected here when it reports neither;
+     * [decodes] is the real test. A null duration means "playable, don't split".
      */
     private fun probe(file: File): Probe? {
         val retriever = MediaMetadataRetriever()
@@ -205,7 +207,19 @@ object SoundLibrary {
         }
     }
 
-    /** ".ogg" etc. from the picked file's name (ExoPlayer sniffs content anyway). */
+    /**
+     * Can the mixer decode [file]? It plays imports through the platform's own
+     * decoders (MIXER_V2_PLAN.md), so a format the phone lacks is turned away
+     * here rather than showing a DECODE ERR card on first play. Decodes the
+     * first block only.
+     */
+    private fun decodes(file: File): Boolean =
+        runCatching {
+            PcmStreamDecoder.open(appContext, Uri.fromFile(file).toString()).use { it.read() != null }
+        }.onFailure { Log.w("Drift", "Import decode check failed: ${file.name}", it) }
+            .getOrDefault(false)
+
+    /** ".ogg" etc. from the picked file's name (the decoder sniffs the content anyway). */
     private fun extensionOf(uri: Uri): String {
         val ext = displayNameOf(uri)?.substringAfterLast('.', "").orEmpty()
         return if (ext.isBlank() || ext.length > 5 || !ext.all(Char::isLetterOrDigit)) "" else ".${ext.lowercase()}"

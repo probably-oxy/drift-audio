@@ -317,6 +317,7 @@ fun MixerScreen(
             on = on,
             volume = mixer.volumeOf(sound),
             active = on && mixer.playingNow,
+            error = on && sound.id in mixer.failedIds,
             showInfo = flippedLayerId == sound.id,
             variantId = mixer.variantOf(sound),
             onToggle = { if (playable) mixer.toggle(sound) },

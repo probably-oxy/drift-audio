@@ -86,6 +86,9 @@ class MixerController(
 
     val activeIds = mutableStateListOf<String>()
 
+    /** Active sounds the service couldn't decode: silent, their card shows an error. */
+    val failedIds = mutableStateListOf<String>()
+
     // Sounds switched on by dragging their meter, awaiting the service's echo —
     // further drag events must adjust volume, not send a second toggle (which
     // would switch the sound straight back off).
@@ -134,10 +137,15 @@ class MixerController(
         outputMode: OutputMode,
         muted: Boolean,
         activeLayers: List<PresetLayer>?,
+        failedIds: List<String> = emptyList(),
     ) {
         this.timerEndsAt = timerEndsAt
         this.outputMode = outputMode
         this.muted = muted
+        if (this.failedIds.toList() != failedIds) {
+            this.failedIds.clear()
+            this.failedIds.addAll(failedIds)
+        }
         if (activeLayers != null) applyActiveLayers(activeLayers)
     }
 
@@ -364,6 +372,7 @@ private fun MixerController.applyExtras(extras: Bundle) {
                 PresetStore.DriftJson.decodeFromString<List<PresetLayer>>(json)
             }.getOrNull()
         },
+        failedIds = extras.getStringArrayList(PlaybackService.EXTRA_FAILED_LAYERS).orEmpty(),
     )
 }
 

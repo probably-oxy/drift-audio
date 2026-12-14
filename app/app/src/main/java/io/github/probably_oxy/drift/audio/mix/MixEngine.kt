@@ -1,19 +1,19 @@
 package io.github.probably_oxy.drift.audio.mix
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.PowerManager
 import android.os.Process
 import android.util.Log
-import androidx.core.content.edit
 import io.github.probably_oxy.drift.audio.FileSoundSource
+import io.github.probably_oxy.drift.audio.pcm.ImportPcmCache
 import io.github.probably_oxy.drift.audio.pcm.PcmCache
 import io.github.probably_oxy.drift.audio.pcm.PcmClip
 import io.github.probably_oxy.drift.data.CustomSound
 import io.github.probably_oxy.drift.data.VariantKind
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -21,10 +21,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
- * Decode-once playback (DECODE_ONCE_PLAN.md, P2): every built-in sound in the
- * mix plays through ONE [Mixer] on ONE thread into ONE [AudioTrack], from PCM
- * decoded once into [PcmCache]. Replaces a pair of ExoPlayers per sound, each
- * decoding MP3 all night on its own thread.
+ * Decode-once playback (DECODE_ONCE_PLAN.md, MIXER_V2_PLAN.md): every sound in
+ * the mix plays through ONE [Mixer] on ONE thread into ONE [AudioTrack].
+ * Built-ins are decoded once into [PcmCache]; user imports as [ImportSegments]
+ * decides (cached, windowed or streamed — imports can be hours long).
  *
  * Threads:
  * - the caller (main thread) only queues commands — nothing blocks it;
@@ -35,21 +35,30 @@ import java.util.concurrent.atomic.AtomicReferenceArray
  *   for each sound's FIRST segment (so a sound can start as soon as possible),
  *   one for the rest. A sound is silent until its first segment is ready
  *   (≈0.2–0.5 s; ≈1.5 s the first time for the 44.1 kHz files), then fades in.
+ *   A third, "DriftPcmImport", decodes imports' later windows and stream chunks,
+ *   so a long built-in decode never holds up a stream that is playing.
  *
  * Mute and duck are the track's volume ([setMasterGain]), heard at once. Per-
  * sound volume goes through the mixer, so it's heard after the buffer
  * ([BUFFER_MS]) drains.
  */
+/** A sound's segments being decoded in the background; [cancel] when it leaves the mix. */
+internal interface DecodingSegments : SegmentSet {
+    fun start()
+    fun cancel()
+}
+
 class MixEngine(
     context: Context,
     private val audioSessionId: Int,
-    /** Called (on a decode thread) when none of a sound's segments could be
-     *  decoded, so the caller can play it another way instead of silence. */
+    /** Called (on a decode thread) when none of a sound's audio could be
+     *  decoded: the layer is silent, and the UI should say so. */
     private val onDecodeFailed: (soundId: String) -> Unit = {},
 ) {
 
     private val appContext = context.applicationContext
     private val cache = PcmCache(appContext)
+    private val importCache = ImportPcmCache(importCacheDir(appContext).apply { mkdirs() })
     private val mixer = Mixer(PcmCache.TARGET_RATE)
     private val commands = LinkedBlockingQueue<() -> Unit>()
 
@@ -61,10 +70,11 @@ class MixEngine(
     private var track: AudioTrack? = null
     private var trackRunning = false
     private var flushPending = false
-    private val decodes = HashMap<String, Segments>()
+    private val decodes = HashMap<String, DecodingSegments>()
 
     private val firstDecoder = decoderThread("DriftPcmFirst", Thread.NORM_PRIORITY)
     private val restDecoder = decoderThread("DriftPcmRest", Thread.MIN_PRIORITY)
+    private val importDecoder = decoderThread("DriftPcmImport", Thread.MIN_PRIORITY)
 
     private val wakeLock =
         (appContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -73,28 +83,29 @@ class MixEngine(
 
     private val thread = Thread(::loop, "DriftMix").apply { start() }
 
-    /** True if [source] can play here: a built-in whose segments are whole files.
-     *  User imports stay on the ExoPlayer path (decision 2a). */
-    fun supports(source: FileSoundSource): Boolean =
-        !source.id.startsWith(CustomSound.ID_PREFIX) && source.segments.all(cache::supports)
-
     // ── Commands (any thread; applied on the mix thread) ─────────────────────
 
     fun addLayer(source: FileSoundSource, volume: Float) {
         val id = source.id
-        val segments = Segments(source)
+        val fail = { onDecodeFailed(id) }
+        val segments: DecodingSegments =
+            if (id.startsWith(CustomSound.ID_PREFIX) || !source.segments.all(cache::supports)) {
+                ImportSegments(appContext, id, source.segments, importCache, firstDecoder, importDecoder, fail)
+            } else {
+                Segments(source, fail)
+            }
         val gainTrim = source.gainTrim
         val gap = gapOf(source)
         post {
-            decodes.remove(id)?.cancelled = true
+            decodes.remove(id)?.cancel()
             decodes[id] = segments
             mixer.addLayer(id, segments, volume, gainTrim, gap)
         }
-        segments.startDecoding()
+        segments.start()
     }
 
     fun removeLayer(id: String, fadeMs: Long) = post {
-        decodes.remove(id)?.cancelled = true
+        decodes.remove(id)?.cancel()
         mixer.removeLayer(id, fadeMs)
     }
 
@@ -118,7 +129,7 @@ class MixEngine(
 
     /** Hard stop: drop every layer and whatever is still queued in the track. */
     fun stopNow() = post {
-        decodes.values.forEach { it.cancelled = true }
+        decodes.values.forEach { it.cancel() }
         decodes.clear()
         mixer.clear()
         flushPending = true
@@ -128,6 +139,13 @@ class MixEngine(
         released = true
         firstDecoder.shutdownNow()
         restDecoder.shutdownNow()
+        // Not shutdownNow: lets queued stream closes release their decoders.
+        // A decode task still queued sees [released]/its cancel and returns.
+        commands.add {
+            decodes.values.forEach { it.cancel() }
+            decodes.clear()
+            importDecoder.shutdown()
+        }
         commands.add {} // wake the mix thread so it can exit
     }
 
@@ -238,11 +256,18 @@ class MixEngine(
 
     // ── Background decoding ──────────────────────────────────────────────────
 
-    /** One sound's segments, filled in by the decode threads as they finish. */
-    private inner class Segments(private val source: FileSoundSource) : SegmentSet {
+    /** A built-in's segments (whole files), filled in by the decode threads as they finish. */
+    private inner class Segments(
+        private val source: FileSoundSource,
+        private val onFailed: () -> Unit,
+    ) : DecodingSegments {
         private val clips = AtomicReferenceArray<PcmClip?>(source.segments.size)
 
-        @Volatile var cancelled = false
+        @Volatile private var cancelled = false
+
+        override fun cancel() {
+            cancelled = true
+        }
 
         override val count: Int get() = clips.length()
         override fun clip(index: Int): PcmClip? = clips.get(index)
@@ -251,7 +276,7 @@ class MixEngine(
         private val failed = AtomicInteger()
 
         /** First segment (random, as the mixer would pick) ahead of the queue. */
-        fun startDecoding() {
+        override fun start() {
             val order = source.segments.indices.shuffled()
             if (order.isEmpty()) return
             submit(firstDecoder, order.first())
@@ -269,7 +294,7 @@ class MixEngine(
                             failed.incrementAndGet()
                         }
                     if (finished.incrementAndGet() == count && failed.get() == count && !cancelled) {
-                        onDecodeFailed(source.id)
+                        onFailed()
                     }
                 }
             } // RejectedExecutionException after release: nothing to do.
@@ -292,25 +317,9 @@ class MixEngine(
         /** Safety net only; released whenever the mix pauses or empties. */
         private const val WAKE_LOCK_TIMEOUT_MS = 24 * 60 * 60 * 1000L
 
-        private const val PREFS = "drift_debug"
-        private const val KEY_ENABLED = "mix_engine"
-
-        /**
-         * Always on in release builds. Debug builds keep an adb switch (see
-         * MixEngineReceiver) to compare against the old per-sound ExoPlayer
-         * path, e.g. for battery reports. Read when the playback service starts.
-         */
-        fun isEnabled(context: Context): Boolean {
-            val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-            return !debuggable ||
-                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
-        }
-
-        fun setEnabled(context: Context, enabled: Boolean) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
-                putBoolean(KEY_ENABLED, enabled)
-            }
-        }
+        /** Where decoded imports are cached (outside [PcmCache]'s folder, which
+         *  that cache empties on every app update). */
+        fun importCacheDir(context: Context): File = File(context.cacheDir, "pcm_import")
 
         fun gapOf(source: FileSoundSource): Mixer.GapMs? =
             source.variants

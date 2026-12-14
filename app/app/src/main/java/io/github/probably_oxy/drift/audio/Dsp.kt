@@ -8,8 +8,8 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * DSP shared by [VoicingAudioProcessor] (ExoPlayer path, user imports) and the
- * decode-once mixer ([io.github.probably_oxy.drift.audio.mix.Mixer]).
+ * DSP for the decode-once mixer's master bus
+ * ([io.github.probably_oxy.drift.audio.mix.Mixer]).
  */
 internal object SoftLimiter {
     /**

@@ -12,7 +12,7 @@ import com.google.common.util.concurrent.ListenableFuture
  * A minimal [Player] that represents the whole [PlaybackEngine] mix as a single
  * transport, so the MediaSession (and therefore the system notification and
  * lock-screen controls) has one play/pause/stop to talk to. It produces no
- * audio itself — the per-layer ExoPlayers inside the engine do that. This is
+ * audio itself — the engine's one mixer ([io.github.probably_oxy.drift.audio.mix.MixEngine]) does. This is
  * the standard way to drive a MediaSession from non-standard playback.
  *
  * [SimpleBasePlayer] does the Player heavy lifting: we only describe current

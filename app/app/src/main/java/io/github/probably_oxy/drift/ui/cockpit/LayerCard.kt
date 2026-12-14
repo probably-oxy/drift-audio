@@ -73,6 +73,8 @@ import kotlin.math.floor
  *
  * @param channel  1-based catalogue index, e.g. 3 → "CH 03".
  * @param active   on AND not globally muted — drives the energised visual state.
+ * @param error    on, but its audio couldn't be decoded: red border, no glow,
+ *                 `DECODE ERR` in place of the volume readout, spinner stopped.
  */
 @Composable
 fun LayerCard(
@@ -93,8 +95,10 @@ fun LayerCard(
     onTrim: (Float) -> Unit = {},
     /** Non-null only for user imports: "suggest this for the catalogue" link. */
     onSuggest: (() -> Unit)? = null,
+    error: Boolean = false,
 ) {
     val colors = LocalDriftColors.current
+    val lit = active && !error
     val pulseEnabled = LocalDriftAnim.current.glowPulse
     val shape = RoundedCornerShape(7.dp)
 
@@ -108,7 +112,11 @@ fun LayerCard(
     )
     val glowColor = colors.greenGlow.copy(alpha = if (pulseEnabled) pulseAlpha else 0.4f)
 
-    val borderColor = if (active) colors.greenBright else colors.cardLine
+    val borderColor = when {
+        error -> colors.redLine
+        active -> colors.greenBright
+        else -> colors.cardLine
+    }
 
     // Swap animation: front fades (140ms); readout wipes in left→right (stepped, 400ms).
     val frontAlpha by animateFloatAsState(
@@ -129,17 +137,18 @@ fun LayerCard(
         modifier = modifier
             .fillMaxWidth()
             .height(CARD_HEIGHT + CARD_FONT_GROWTH * fontGrowth)
-            .then(if (active) Modifier.glow(glowColor) else Modifier)
+            .then(if (lit) Modifier.glow(glowColor) else Modifier)
             .clip(shape)
-            .background(if (active) colors.cardBgOn else colors.cardBg)
-            .border(if (active) 1.5.dp else 1.dp, borderColor, shape),
+            .background(if (lit) colors.cardBgOn else colors.cardBg)
+            .border(if (active || error) 1.5.dp else 1.dp, borderColor, shape),
     ) {
         // ── Front face ──────────────────────────────────────────
         if (frontAlpha > 0f) {
             CardFront(
                 sound = sound,
                 volume = volume,
-                active = active,
+                active = lit,
+                error = error,
                 enabled = !showInfo,
                 variantId = variantId,
                 onToggle = onToggle,
@@ -174,6 +183,7 @@ private fun CardFront(
     sound: Sound,
     volume: Float,
     active: Boolean,
+    error: Boolean,
     enabled: Boolean,
     variantId: String?,
     onToggle: () -> Unit,
@@ -219,9 +229,15 @@ private fun CardFront(
             AsciiSpinner(active = active, fontSize = 11.sp)
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "VOL ${(volume.coerceIn(0f, 1f) * 100).toInt()}%",
-                color = if (active) colors.greenBright else colors.greenFaint,
+                // Can't decode: said in words, not only by the red border.
+                text = if (error) "DECODE ERR" else "VOL ${(volume.coerceIn(0f, 1f) * 100).toInt()}%",
+                color = when {
+                    error -> colors.red
+                    active -> colors.greenBright
+                    else -> colors.greenFaint
+                },
                 fontFamily = JetBrainsMono,
+                fontWeight = if (error) FontWeight.Bold else FontWeight.Normal,
                 fontSize = 10.sp,
                 letterSpacing = 1.sp,
             )
@@ -468,6 +484,11 @@ private fun LayerCardPreview() {
                 sound = Catalogue.byId("interstellarplasma")!!, channel = 5,
                 on = true, volume = 0.4f, active = true, showInfo = false, variantId = null,
                 onToggle = {}, onVolume = {}, onVariant = {}, onInfo = {},
+            )
+            LayerCard(
+                sound = Catalogue.byId("rain")!!, channel = 2,
+                on = true, volume = 0.7f, active = true, showInfo = false, variantId = null,
+                onToggle = {}, onVolume = {}, onVariant = {}, onInfo = {}, error = true,
             )
             LayerCard(
                 sound = Catalogue.byId("thunder")!!, channel = 1,

@@ -8,29 +8,27 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import io.github.probably_oxy.drift.audio.mix.MixEngine
-import io.github.probably_oxy.drift.audio.mix.PcmLayer
 import io.github.probably_oxy.drift.data.OutputMode
 import io.github.probably_oxy.drift.data.PresetLayer
 
 /**
- * The multi-layer mixer. Owns one [CrossfadeLayer] per active sound and mixes
- * them through the system audio output. Each layer hides its segment seams with
- * an equal-power crossfade (see [CrossfadeLayer]); this class is responsible for
- * the *set* of layers, global play/pause, volume, and audio focus.
+ * The set of active sounds, global play/pause, volume, mute/duck and audio
+ * focus. The audio itself is one [MixEngine] (one mixer thread, one
+ * AudioTrack) for every sound, built-in or imported (MIXER_V2_PLAN.md).
  *
- * Audio focus is handled ONCE here for the whole app, not per player. With one
- * player per layer (two, with crossfade), letting each request focus would make
- * them steal it from one another (a same-app focus request sends LOSS to the
- * previous owner), so every layer player is built with handleAudioFocus = false
- * and this class owns a single [AudioFocusRequest] for the group. Layers are
- * audible only when the user wants playback ([masterPlaying]) AND we hold focus.
+ * Audio focus is handled once here for the whole mix: layers are audible only
+ * when the user wants playback ([masterPlaying]) AND we hold focus.
  *
  * [onStateChanged] fires after any change so the [MixerPlayer] can refresh what
  * the MediaSession/notification shows.
  */
 class PlaybackEngine(private val context: Context) {
 
-    private val layers = LinkedHashMap<String, LayerPlayback>()
+    /** Active sounds, in the order they were added. */
+    private val layers = LinkedHashMap<String, FileSoundSource>()
+
+    /** Active sounds none of whose audio could be decoded: silent, flagged on their card. */
+    private val failed = HashSet<String>()
 
     /** User intent to play the mix. Actual sound also requires [hasFocus]. */
     private var masterPlaying = false
@@ -49,29 +47,12 @@ class PlaybackEngine(private val context: Context) {
     private val audioManager =
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    // Shared audio session id across every layer (harmless bookkeeping for any
-    // system-level tools that key off it; no longer load-bearing for voicing,
-    // which runs per-deck via VoicingAudioProcessor — see CrossfadeLayer).
-    private val audioSessionId = audioManager.generateAudioSessionId()
     private var outputMode = OutputMode.SPEAKER
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** Built-ins whose audio couldn't be decoded this session: played by a
-     *  [CrossfadeLayer] instead (see [fallBackToExoPlayer]). */
-    private val undecodable = HashSet<String>()
-
-    /** Decode-once engine for built-ins (see [MixEngine]). Null only in a debug
-     *  build switched off over adb: then every sound uses its own [CrossfadeLayer]. */
-    private val mixEngine: MixEngine? =
-        if (MixEngine.isEnabled(context)) {
-            MixEngine(context, audioSessionId) { id -> mainHandler.post { fallBackToExoPlayer(id) } }
-        } else {
-            null
-        }
-
-    init {
-        Log.i("DriftEngine", if (mixEngine != null) "decode-once mixer ON" else "ExoPlayer layers")
+    private val mix = MixEngine(context, audioManager.generateAudioSessionId()) { id ->
+        mainHandler.post { onDecodeFailed(id) }
     }
 
     /** SPEAKER applies the bass-lift/treble-tame voicing; STEREO/PHONES are flat. */
@@ -90,6 +71,9 @@ class PlaybackEngine(private val context: Context) {
 
     // ── Public state the MixerPlayer reads ──────────────────────────────────
 
+    /** Active sounds that couldn't be decoded (see [failed]). */
+    fun failedLayerIds(): Set<String> = failed.toSet()
+
     /** True when the mix is audibly playing right now. */
     val isPlaying: Boolean get() = masterPlaying && hasFocus && layers.isNotEmpty()
 
@@ -107,7 +91,7 @@ class PlaybackEngine(private val context: Context) {
      *  client to rehydrate its own state from — e.g. after an Activity recreate
      *  (rotation) or a fresh MediaController connection. */
     fun activeLayersSnapshot(): List<PresetLayer> =
-        layers.map { (id, layer) -> PresetLayer(id, layer.source.variantId, layer.source.volume) }
+        layers.map { (id, source) -> PresetLayer(id, source.variantId, source.volume) }
 
     // ── Layer management ────────────────────────────────────────────────────
 
@@ -128,24 +112,21 @@ class PlaybackEngine(private val context: Context) {
         // First active layer turns playback intent on (tap-to-play UX).
         if (layers.isEmpty()) masterPlaying = true
 
-        val layer: LayerPlayback =
-            if (mixEngine?.supports(source) == true && source.id !in undecodable) {
-                PcmLayer(mixEngine, source).also { it.setEqEnabled(eqEnabled) }
-            } else {
-                CrossfadeLayer(context, source, audioSessionId, eqEnabled)
-            }
-
         // Insert and acquire focus BEFORE starting: isPlaying depends on the
         // layer count and focus, so both must be settled before the layer fades in.
-        layers[source.id] = layer
+        layers[source.id] = source
+        failed -= source.id // a retry: decoding starts afresh
         ensureFocus()
-        layer.start(play = isPlaying, volume = source.volume, master = masterGain())
+        mix.setMasterGain(masterGain())
+        mix.addLayer(source, source.volume)
+        mix.setPlaying(isPlaying)
         onStateChanged?.invoke()
     }
 
     fun removeLayer(id: String) {
-        val layer = layers.remove(id) ?: return
-        layer.releaseWithFadeOut() // ease out rather than hard-cutting a loud moment
+        layers.remove(id) ?: return
+        failed -= id
+        mix.removeLayer(id, REMOVE_FADE_MS) // ease out rather than hard-cutting a loud moment
         if (layers.isEmpty()) {
             masterPlaying = false
             muted = false // an emptied mix starts fresh — never silently muted
@@ -155,9 +136,9 @@ class PlaybackEngine(private val context: Context) {
     }
 
     fun setVolume(id: String, volume: Float) {
-        val layer = layers[id] ?: return
-        layer.source.volume = volume
-        layer.setVolume(volume, masterGain())
+        val source = layers[id] ?: return
+        source.volume = volume
+        mix.setGain(id, source.volume, source.gainTrim)
         onStateChanged?.invoke()
     }
 
@@ -165,17 +146,17 @@ class PlaybackEngine(private val context: Context) {
      *  gap timing). Takes effect at the next segment boundary — never interrupts
      *  a running crossfade or gap. */
     fun setVariant(id: String, variantId: String?) {
-        val layer = layers[id] ?: return
-        layer.source.variantId = variantId
-        layer.onVariantChanged()
+        val source = layers[id] ?: return
+        source.variantId = variantId
+        mix.setGap(source)
         onStateChanged?.invoke()
     }
 
     /** Live loudness trim (linear gain incl. the catalogue's own correction, pre-limiter). */
     fun setGainTrim(id: String, gainLinear: Float) {
-        val layer = layers[id] ?: return
-        layer.source.gainTrim = gainLinear
-        layer.setGainTrim(gainLinear)
+        val source = layers[id] ?: return
+        source.gainTrim = gainLinear
+        mix.setGain(id, source.volume, gainLinear)
     }
 
     /** Silence (true) or restore (false) the whole mix without pausing it. Every
@@ -190,7 +171,7 @@ class PlaybackEngine(private val context: Context) {
     /** Global listening-context voicing; applied to every active layer. */
     fun setOutputMode(mode: OutputMode) {
         outputMode = mode
-        layers.values.forEach { it.setEqEnabled(eqEnabled) }
+        mix.setEqEnabled(eqEnabled)
     }
 
     // ── Global transport (drives the notification play/pause) ────────────────
@@ -212,9 +193,9 @@ class PlaybackEngine(private val context: Context) {
         masterPlaying = false
         muted = false
         abandonFocus()
-        layers.values.forEach { it.release() }
         layers.clear()
-        mixEngine?.stopNow()
+        failed.clear()
+        mix.stopNow()
         onStateChanged?.invoke()
     }
 
@@ -229,43 +210,37 @@ class PlaybackEngine(private val context: Context) {
         masterPlaying = false
         muted = false
         abandonFocus()
-        layers.values.forEach { it.releaseWithFadeOut(durationMs) }
+        layers.keys.forEach { mix.removeLayer(it, durationMs) }
         layers.clear()
+        failed.clear()
         onStateChanged?.invoke()
     }
 
     fun release() {
         mainHandler.removeCallbacksAndMessages(null)
-        layers.values.forEach { it.release() }
         layers.clear()
-        mixEngine?.release()
+        mix.release()
         abandonFocus()
         onStateChanged = null
     }
 
     // ── Internals ───────────────────────────────────────────────────────────
 
-    /** None of [id]'s files would decode for the mixer (it was silent): play it
-     *  the 0.5.x way instead, for the rest of this session. */
-    private fun fallBackToExoPlayer(id: String) {
-        undecodable += id
-        val old = layers[id] as? PcmLayer ?: return
-        Log.w("DriftEngine", "Falling back to ExoPlayer for $id")
-        old.release()
-        val layer = CrossfadeLayer(context, old.source, audioSessionId, eqEnabled)
-        layers[id] = layer
-        layer.start(play = isPlaying, volume = old.source.volume, master = masterGain())
+    /** None of [id]'s audio would decode: it stays in the mix (silent) with an
+     *  error on its card, until the user removes it. */
+    private fun onDecodeFailed(id: String) {
+        if (id !in layers) return
+        Log.w("DriftEngine", "No audio decoded for $id")
+        failed += id
+        onStateChanged?.invoke()
     }
 
     private fun applyPlayWhenReady() {
-        val play = isPlaying
-        layers.values.forEach { it.setPlaying(play) }
+        mix.setPlaying(isPlaying)
     }
 
     private fun applyVolume() {
-        val master = masterGain()
-        mixEngine?.setMasterGain(master)
-        layers.values.forEach { it.setVolume(it.source.volume, master) }
+        mix.setMasterGain(masterGain())
     }
 
     /** Mix-wide factor on every layer's volume: the mute toggle and the transient duck. */
@@ -314,5 +289,10 @@ class PlaybackEngine(private val context: Context) {
             }
         }
         onStateChanged?.invoke()
+    }
+
+    private companion object {
+        /** Fade when a single sound is switched off. */
+        const val REMOVE_FADE_MS = 800L
     }
 }
