@@ -342,6 +342,7 @@ fun MixerScreen(
             layerCount = mixer.activeIds.size,
             playing = mixer.playingNow,
             muted = mixer.muted,
+            allFailed = mixer.activeIds.isNotEmpty() && mixer.activeIds.all { it in mixer.failedIds },
             enabled = mixer.connected && mixer.activeIds.isNotEmpty(),
             onMute = { mixer.toggleMute() },
             onStop = { mixer.stopAll() },

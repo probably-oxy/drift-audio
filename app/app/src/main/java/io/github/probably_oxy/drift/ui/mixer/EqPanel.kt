@@ -146,7 +146,13 @@ internal fun ToneDetail(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "▸ ${mode.label} curve · boosts lower the overall level to match",
+                    // Only when a band is boosted: say how much the whole mix is turned
+                    // down to make room (EqCurve.preGainDb), so a quieter mix isn't a mystery.
+                    text = if (eq.preGainDb < 0f) {
+                        "▸ ${mode.label} curve · whole mix ${eq.preGainDb.toInt()} dB to make room for boosts"
+                    } else {
+                        "▸ ${mode.label} curve"
+                    },
                     color = colors.textDim,
                     fontFamily = JetBrainsMono,
                     fontSize = 9.5.sp,

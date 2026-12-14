@@ -104,8 +104,10 @@ class PlaybackEngine(private val context: Context) {
     fun addLayer(source: FileSoundSource) {
         if (layers.containsKey(source.id)) return
 
-        // First active layer turns playback intent on (tap-to-play UX).
-        if (layers.isEmpty()) masterPlaying = true
+        // First active layer turns playback intent on (tap-to-play UX). So does
+        // the first one that might decode when every other layer failed (the
+        // engine paused itself then: see [pauseIfAllFailed]).
+        if (layers.isEmpty() || allFailed()) masterPlaying = true
 
         // Insert and acquire focus BEFORE starting: isPlaying depends on the
         // layer count and focus, so both must be settled before the layer fades in.
@@ -126,6 +128,8 @@ class PlaybackEngine(private val context: Context) {
             masterPlaying = false
             muted = false // an emptied mix starts fresh — never silently muted
             abandonFocus()
+        } else {
+            pauseIfAllFailed()
         }
         onStateChanged?.invoke()
     }
@@ -170,6 +174,7 @@ class PlaybackEngine(private val context: Context) {
 
     fun setMasterPlaying(playing: Boolean) {
         if (playing == masterPlaying) return
+        if (playing && allFailed()) return // nothing would sound: stay paused
         masterPlaying = playing
         if (playing) {
             hasFocus = if (layers.isNotEmpty()) requestFocus() else false
@@ -224,7 +229,22 @@ class PlaybackEngine(private val context: Context) {
         if (id !in layers) return
         Log.w("DriftEngine", "No audio decoded for $id")
         failed += id
+        pauseIfAllFailed()
         onStateChanged?.invoke()
+    }
+
+    /** True when there are layers and none of them could be decoded. */
+    private fun allFailed(): Boolean =
+        layers.isNotEmpty() && layers.keys.all { it in failed }
+
+    /** Every active layer failed: pause the transport rather than "play" silence
+     *  (focus released, notification shows paused). The layers stay selected so
+     *  their cards keep showing the error. */
+    private fun pauseIfAllFailed() {
+        if (!allFailed() || !masterPlaying) return
+        masterPlaying = false
+        abandonFocus()
+        applyPlayWhenReady()
     }
 
     private fun applyPlayWhenReady() {

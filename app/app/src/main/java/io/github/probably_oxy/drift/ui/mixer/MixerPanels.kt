@@ -95,12 +95,17 @@ internal fun Header(onMenu: () -> Unit) {
     }
 }
 
-/** The SYS.STATUS multi-function panel: spinner + layer/state readout + MUTE / STOP ALL. */
+/**
+ * The SYS.STATUS multi-function panel: spinner + layer/state readout + MUTE / STOP ALL.
+ * [allFailed]: there are layers but none could be decoded, so the engine paused
+ * itself; the readout says ERROR (in words, plus a red border, not colour alone).
+ */
 @Composable
 internal fun StatusPanel(
     layerCount: Int,
     playing: Boolean,
     muted: Boolean,
+    allFailed: Boolean,
     enabled: Boolean,
     onMute: () -> Unit,
     onStop: () -> Unit,
@@ -109,6 +114,7 @@ internal fun StatusPanel(
     val colors = LocalDriftColors.current
     val state = when {
         layerCount == 0 -> "IDLE"
+        allFailed -> "ERROR"
         muted -> "MUTED" // a muted mix still "plays" (spinner runs); flag it here
         playing -> "PLAYING"
         else -> "IDLE"
@@ -118,7 +124,7 @@ internal fun StatusPanel(
             .fillMaxWidth()
             .clip(RoundedCornerShape(9.dp))
             .background(colors.cardBg)
-            .border(1.dp, colors.cardLine, RoundedCornerShape(9.dp))
+            .border(1.dp, if (allFailed) colors.redLine else colors.cardLine, RoundedCornerShape(9.dp))
             .padding(20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -128,7 +134,11 @@ internal fun StatusPanel(
             Spacer(Modifier.weight(1f))
             Text(
                 text = "LAYERS: $layerCount / $state",
-                color = if (playing) colors.greenBright else colors.greenDim,
+                color = when {
+                    allFailed -> colors.red
+                    playing -> colors.greenBright
+                    else -> colors.greenDim
+                },
                 fontFamily = JetBrainsMono,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
