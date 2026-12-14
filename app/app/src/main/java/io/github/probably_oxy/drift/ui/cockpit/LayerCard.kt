@@ -398,7 +398,7 @@ private val CARD_FONT_GROWTH = 90.dp
 
 /** At a limit the step button drops its border AND dims — never colour alone. */
 @Composable
-private fun StepButton(label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun StepButton(label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalDriftColors.current
     Box(
         modifier = Modifier

@@ -369,6 +369,10 @@ fun MixerScreen(
                 OutputPanel(
                     selected = mixer.outputMode,
                     onSelect = { mixer.setOutput(it) },
+                    eq = mixer.eq,
+                    eqEdited = mixer.eqEdited,
+                    onEqBand = { band, db -> mixer.setEqBand(band, db) },
+                    onEqReset = { mixer.resetEq() },
                     modifier = Modifier.entrance(90),
                 )
             }

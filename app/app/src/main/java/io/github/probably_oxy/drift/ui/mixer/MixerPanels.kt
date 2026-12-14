@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.probably_oxy.drift.audio.PlaybackService
+import io.github.probably_oxy.drift.data.EqBand
+import io.github.probably_oxy.drift.data.EqCurve
 import io.github.probably_oxy.drift.data.OutputMode
 import io.github.probably_oxy.drift.data.Preset
 import io.github.probably_oxy.drift.ui.cockpit.AsciiSpinner
@@ -272,15 +275,24 @@ private fun Chip(label: String, enabled: Boolean, onClick: () -> Unit, descripti
     }
 }
 
-/** Compact output panel: OUTPUT + three sink icon buttons + an info strip describing the sink. */
+/**
+ * Compact output panel: OUTPUT + three sink icon buttons + an info strip
+ * describing the sink, then the master EQ — a one-line TONE readout of the
+ * selected mode's curve, its controls behind TUNE (see EqPanel.kt).
+ */
 @Composable
 internal fun OutputPanel(
     selected: OutputMode,
     onSelect: (OutputMode) -> Unit,
+    eq: EqCurve,
+    eqEdited: Boolean,
+    onEqBand: (EqBand, Float) -> Unit,
+    onEqReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalDriftColors.current
     var infoOpen by remember { mutableStateOf(false) }
+    var toneOpen by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -301,6 +313,15 @@ internal fun OutputPanel(
             InfoButton(onClick = { infoOpen = !infoOpen }, label = "About output modes")
         }
         InfoStrip(open = infoOpen, text = outputInfo(selected))
+        ToneSummary(eq = eq, edited = eqEdited, open = toneOpen, onToggle = { toneOpen = !toneOpen })
+        ToneDetail(
+            open = toneOpen,
+            mode = selected,
+            eq = eq,
+            edited = eqEdited,
+            onBand = onEqBand,
+            onReset = onEqReset,
+        )
     }
 }
 
@@ -329,9 +350,9 @@ private fun OutputButton(mode: OutputMode, selected: Boolean, onClick: () -> Uni
 }
 
 private fun outputInfo(mode: OutputMode): String = when (mode) {
-    OutputMode.SPEAKER -> "▸ SPEAKER · phone loudspeaker — mono, full-range playback."
-    OutputMode.STEREO -> "▸ STEREO · external / cast stereo — wide L-R image."
-    OutputMode.PHONES -> "▸ PHONES · headphones — spatialised binaural mix."
+    OutputMode.SPEAKER -> "▸ SPEAKER · phone loudspeaker — bass lifted, treble softened. Each mode keeps its own tone: TUNE to change it."
+    OutputMode.STEREO -> "▸ STEREO · external / cast speakers — flat. Each mode keeps its own tone: TUNE to change it."
+    OutputMode.PHONES -> "▸ PHONES · headphones — flat. Each mode keeps its own tone: TUNE to change it."
 }
 
 private fun fmtDuration(ms: Long, colon: Boolean = true): String {
