@@ -76,6 +76,7 @@ import io.github.probably_oxy.drift.ui.mixer.Header
 import io.github.probably_oxy.drift.ui.mixer.ImportDialog
 import io.github.probably_oxy.drift.ui.mixer.NameDialog
 import io.github.probably_oxy.drift.ui.mixer.OutputPanel
+import io.github.probably_oxy.drift.ui.mixer.TonePanel
 import io.github.probably_oxy.drift.ui.mixer.PresetChip
 import io.github.probably_oxy.drift.ui.mixer.PresetsSection
 import io.github.probably_oxy.drift.ui.mixer.SectionLabel
@@ -370,11 +371,17 @@ fun MixerScreen(
                 OutputPanel(
                     selected = mixer.outputMode,
                     onSelect = { mixer.setOutput(it) },
-                    eq = mixer.eq,
-                    eqEdited = mixer.eqEdited,
-                    onEqBand = { band, db -> mixer.setEqBand(band, db) },
-                    onEqReset = { mixer.resetEq() },
                     modifier = Modifier.entrance(90),
+                )
+            }
+            item {
+                TonePanel(
+                    mode = mixer.outputMode,
+                    eq = mixer.eq,
+                    edited = mixer.eqEdited,
+                    onBand = { band, db -> mixer.setEqBand(band, db) },
+                    onReset = { mixer.resetEq() },
+                    modifier = Modifier.entrance(105),
                 )
             }
             item { SectionLabel("SOUNDSCAPE", modifier = Modifier.entrance(120)) }
