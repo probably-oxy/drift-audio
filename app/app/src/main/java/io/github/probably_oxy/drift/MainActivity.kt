@@ -3,6 +3,7 @@ package io.github.probably_oxy.drift
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -65,6 +66,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import io.github.probably_oxy.drift.data.LocalDriftAnim
 import io.github.probably_oxy.drift.ui.cockpit.LayerCard
+import io.github.probably_oxy.drift.ui.cockpit.LocalEntranceStart
 import io.github.probably_oxy.drift.ui.cockpit.MenuDrawer
 import io.github.probably_oxy.drift.ui.cockpit.ScanlineOverlay
 import io.github.probably_oxy.drift.ui.cockpit.entrance
@@ -149,7 +151,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             DriftTheme(colors = preset.colors) {
-                CompositionLocalProvider(LocalDriftAnim provides settings.anim) {
+                val entranceStart = remember { SystemClock.uptimeMillis() }
+                CompositionLocalProvider(
+                    LocalDriftAnim provides settings.anim,
+                    LocalEntranceStart provides entranceStart,
+                ) {
                     RequestNotificationPermission()
                     Scaffold(
                         containerColor = LocalDriftColors.current.bg,

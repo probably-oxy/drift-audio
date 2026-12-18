@@ -1,6 +1,7 @@
 package io.github.probably_oxy.drift.ui.cockpit
 
 import android.graphics.BlurMaskFilter
+import android.os.SystemClock
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -9,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -89,16 +91,34 @@ fun Modifier.glow(
 }
 
 /**
- * One-shot boot entrance: the element fades + translates up into place on first
- * composition, after [delayMillis] (use ascending delays across siblings for a
- * stagger). Disabled (snaps to final state) when the boot-animation flag is off.
+ * When the screen first appeared ([SystemClock.uptimeMillis]); [entrance] only
+ * plays for elements composed right then. Provide it once at the screen root.
+ * The default (0) means "long ago": no entrance plays.
+ */
+val LocalEntranceStart = staticCompositionLocalOf { 0L }
+
+/** How late after its own delay an element may first compose and still play its entrance. */
+private const val ENTRANCE_GRACE_MS = 250L
+
+/**
+ * One-shot boot entrance: the element fades + translates up into place, after
+ * [delayMillis] (use ascending delays across siblings for a stagger).
+ *
+ * Only at app start: an element composed later — a list item scrolled into view,
+ * which a LazyColumn composes afresh each time — appears at once, so fast
+ * scrolling never shows blank, fading cards. Disabled (snaps to final state)
+ * when the boot-animation flag is off.
  */
 @Composable
 fun Modifier.entrance(delayMillis: Int = 0): Modifier {
     val enabled = LocalDriftAnim.current.entrance
-    var shown by remember { mutableStateOf(!enabled) }
+    val start = LocalEntranceStart.current
+    val play = remember {
+        enabled && SystemClock.uptimeMillis() - start <= delayMillis + ENTRANCE_GRACE_MS
+    }
+    var shown by remember { mutableStateOf(!play) }
     LaunchedEffect(Unit) {
-        if (enabled) {
+        if (play) {
             delay(delayMillis.toLong())
             shown = true
         }
