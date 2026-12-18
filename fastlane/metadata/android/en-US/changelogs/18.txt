@@ -1,0 +1,7 @@
+Tone control, and imported sounds on the new audio engine.
+
+* New TONE panel: bass / mid / treble faders. Speaker, stereo and headphones each keep their own curve (RESET restores it)
+* Imported sounds now use the same single-stream engine as the built-in ones; long files are decoded as they play
+* A sound that can't be played shows DECODE ERR on its card instead of playing silence
+* Sound info no longer cuts off long text
+* Speaker mode plays a little quieter, to make room for its bass boost

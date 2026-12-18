@@ -48,7 +48,8 @@ lands. Full attribution is in [CREDITS.md](CREDITS.md).
 - Built-in presets plus save/recall/delete of your own mixes.
 - Sleep timer (15 / 30 / 60 / 90 minutes) that fades out at zero and keeps
   counting with the screen off.
-- Output voicing for phone speaker, external speakers, or headphones.
+- Three-band tone control (bass / mid / treble) with vertical faders; phone
+  speaker, external speakers and headphones each keep their own curve.
 - Background playback with lock-screen and notification media controls.
 - Live theme switching (Phosphor / Amber / Ice / Mono, plus the light
   Daylight theme), automatic light/dark switching (follow the system or a
@@ -59,17 +60,19 @@ lands. Full attribution is in [CREDITS.md](CREDITS.md).
 
 ## Battery
 
-Built-in sounds are decoded once and kept as raw audio in the app's cache,
-then mixed into a single audio stream on one thread, so nothing has to
-decode MP3 all night. Imported sounds still play through Media3.
+Sounds are decoded once and kept as raw audio in the app's cache, then mixed
+into a single audio stream on one thread, so nothing has to decode MP3 all
+night. Long imported files that don't fit the cache are decoded in chunks as
+they play, still on that one stream.
 
 Trade-offs:
 
 - The first time a sound plays after installing or updating Drift (or after
   Android clears the app's cache) it takes about a second to start, while it
   is decoded.
-- The decoded audio takes up to about 70 MB of cache storage, depending on
-  which sounds you use. It shows under the app's cache in Android's storage
+- The decoded audio takes up to about 70 MB of cache storage for the built-in
+  sounds, plus up to 150 MB for imported ones, depending on which sounds you
+  use. It shows under the app's cache in Android's storage
   settings and is safe to clear; it is rebuilt when needed.
 
 ## Screenshots

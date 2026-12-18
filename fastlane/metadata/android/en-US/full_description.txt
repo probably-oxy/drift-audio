@@ -10,8 +10,8 @@ Features:
 * Built-in presets, plus save, recall, and delete your own mixes
 * Sleep timer with 15, 30, 60, and 90 minute options
 * Background playback with lock-screen and notification media controls
-* Battery-friendly overnight: built-in sounds are decoded once and mixed into a single audio stream
-* Voicing for phone speaker, external speakers, or headphones
+* Battery-friendly overnight: sounds are decoded once and mixed into a single audio stream
+* Three-band tone control (bass / mid / treble), with its own curve for phone speaker, external speakers and headphones
 * Four dark themes and a light DAYLIGHT theme, switching automatically with the system or on a schedule
 * Colourblind-safe interface: state is never shown by colour alone
 * Fully offline — no network access required after install
