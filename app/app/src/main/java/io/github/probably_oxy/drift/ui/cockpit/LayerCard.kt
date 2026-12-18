@@ -1,5 +1,6 @@
 package io.github.probably_oxy.drift.ui.cockpit
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
@@ -39,14 +39,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -130,13 +128,16 @@ fun LayerCard(
         label = "readoutReveal",
     )
 
-    // Fixed height, but grown with the system font scale so the readout's text
-    // and trim row still fit when the user has enlarged fonts (issue #14).
+    // A minimum height grown with the system font scale (issue #14), so the
+    // front face is the same size on every card. The readout may need more: the
+    // card then grows to fit all of its text while it shows, and shrinks back.
     val fontGrowth = (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
+    val cardHeight = CARD_HEIGHT + CARD_FONT_GROWTH * fontGrowth
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(CARD_HEIGHT + CARD_FONT_GROWTH * fontGrowth)
+            .heightIn(min = cardHeight)
+            .animateContentSize()
             .then(if (lit) Modifier.glow(glowColor) else Modifier)
             .clip(shape)
             .background(if (lit) colors.cardBgOn else colors.cardBg)
@@ -155,7 +156,7 @@ fun LayerCard(
                 onVolume = onVolume,
                 onVariant = onVariant,
                 onInfo = onInfo,
-                modifier = Modifier.fillMaxSize().alpha(frontAlpha),
+                modifier = Modifier.matchParentSize().alpha(frontAlpha),
             )
         }
         // ── Info readout ────────────────────────────────────────
@@ -171,7 +172,8 @@ fun LayerCard(
                 onTrim = onTrim,
                 onSuggest = onSuggest,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .heightIn(min = cardHeight)
                     .drawWithContent { clipRect(right = size.width * reveal) { this@drawWithContent.drawContent() } },
             )
         }
@@ -276,7 +278,7 @@ private fun CardReadout(
     val colors = LocalDriftColors.current
     val ch = channel.toString().padStart(2, '0')
     val pct = (volume.coerceIn(0f, 1f) * 100).toInt()
-    // Cards with a trim row drop the blank spacer line so it fits the fixed card height.
+    // Cards without a trim row keep a blank spacer line before the description.
     val body =
         "SRC   ${sourceOf(sound)}\n" +
             "CH $ch · ${sound.type.name} · VOL $pct%\n" +
@@ -293,39 +295,56 @@ private fun CardReadout(
                 onClick = onBack,
             )
             .padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        // Header + text at the top, the trim row at the bottom of the (min-height) card.
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "▸ ${sound.name.uppercase()}",
-                color = colors.greenBright,
-                fontFamily = JetBrainsMono,
-                fontSize = 11.sp,
-                letterSpacing = 2.sp,
-            )
-            BackButton(onClick = onBack)
-        }
-        // The text takes whatever height is left, so the trim row below always
-        // stays on the card; text that doesn't fit is cut with "…" rather than
-        // pushing the controls off the bottom edge.
-        Row(Modifier.weight(1f).clipToBounds()) {
-            Text(
-                text = typed.text,
-                color = colors.textDim,
-                fontFamily = JetBrainsMono,
-                fontSize = 11.sp,
-                lineHeight = 15.5.sp,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Cursor(show = !typed.done)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "▸ ${sound.name.uppercase()}",
+                    color = colors.greenBright,
+                    fontFamily = JetBrainsMono,
+                    fontSize = 11.sp,
+                    letterSpacing = 2.sp,
+                )
+                BackButton(onClick = onBack)
+            }
+            // All of the text, never cut: the full body laid out invisibly reserves
+            // its height up front, so the card grows once rather than line by line
+            // as the typewriter prints.
+            Box {
+                Text(
+                    text = body,
+                    fontFamily = JetBrainsMono,
+                    fontSize = 11.sp,
+                    lineHeight = 15.5.sp,
+                    modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = typed.text,
+                        color = colors.textDim,
+                        fontFamily = JetBrainsMono,
+                        fontSize = 11.sp,
+                        lineHeight = 15.5.sp,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Cursor(show = !typed.done)
+                }
+            }
         }
         if (trimDb != null) {
-            TrimRow(trimDb = trimDb, enabled = enabled, onTrim = onTrim, onSuggest = onSuggest)
+            TrimRow(
+                trimDb = trimDb,
+                enabled = enabled,
+                onTrim = onTrim,
+                onSuggest = onSuggest,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
     }
 }

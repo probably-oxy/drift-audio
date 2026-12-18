@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -47,10 +48,17 @@ data class TypewriterState(val text: String, val done: Boolean)
 @Composable
 fun rememberTypewriter(full: String, active: Boolean, cps: Int = 150): TypewriterState {
     var n by remember(full) { mutableIntStateOf(if (active) full.length else 0) }
+    // The text last typed out in full while active: once it's done, a change to
+    // the text (a live value in it) shows at once instead of typing again.
+    var settled by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(full, active) {
         if (!active) {
             n = 0
+            settled = null
+        } else if (settled != null) {
+            n = full.length
+            settled = full
         } else {
             n = 0
             val step = (1000L / cps).coerceAtLeast(1L)
@@ -60,6 +68,7 @@ fun rememberTypewriter(full: String, active: Boolean, cps: Int = 150): Typewrite
                 i++
                 n = i
             }
+            settled = full
         }
     }
 
